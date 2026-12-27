@@ -8,7 +8,7 @@
 
 		The system stores at most 2,048 cross-sections and replaces the oldest at capacity. Connected pairs render as independent alpha-weighted quads. Marks do not fade with time.
 
-		[b]Note:[/b] TireSkid reparents itself to the current scene root on ready, so skid marks stay in world space even if the vehicle moves.
+		[b]Note:[/b] TireSkid stays a top-level child of its [Wheel]. Marks stay in world space while the vehicle moves and are freed together with it.
 	</description>
 	<tutorials>
 	</tutorials>

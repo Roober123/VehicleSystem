@@ -162,17 +162,17 @@
 		<member name="clutch_disengage_speed" type="float" setter="set_clutch_disengage_speed" getter="get_clutch_disengage_speed" default="10.0">
 			Clutch disengagement rate in engagement fraction per second. Lower values make this phase longer.
 		</member>
-		<member name="upshift_rpm" type="float" setter="set_upshift_rpm" getter="get_upshift_rpm" default="3500.0">
+		<member name="upshift_rpm" type="float" setter="set_upshift_rpm" getter="get_upshift_rpm" default="0.8">
 			Normalized engine-RPM ratio threshold for automatic upshifting.
 		</member>
-		<member name="downshift_rpm" type="float" setter="set_downshift_rpm" getter="get_downshift_rpm" default="2000.0">
+		<member name="downshift_rpm" type="float" setter="set_downshift_rpm" getter="get_downshift_rpm" default="0.25">
 			Normalized engine-RPM ratio threshold for automatic downshifting.
 		</member>
 		<member name="auto_mode" type="bool" setter="set_auto_mode" getter="get_auto_mode" default="true">
 			Automatic/manual mode copied during Vehicle initialization or restart. Use [method Vehicle.set_gearbox_automatic] and [method Vehicle.get_gearbox_automatic] for live changes.
 		</member>
 		<member name="driveshaft_drag" type="float" setter="set_driveshaft_drag" getter="get_driveshaft_drag" default="0.05">
-			Rotational drag applied to the driveshaft. Higher values smooth out drivetrain oscillations and reduce overshoot.
+			Drag torque per rad/s of driveshaft speed, applied to the driven wheels by drive share.
 		</member>
 	</members>
 </class>

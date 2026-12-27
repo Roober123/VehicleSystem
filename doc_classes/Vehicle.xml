@@ -4,7 +4,7 @@
 		Godot composition root for a configured, simulated vehicle.
 	</brief_description>
 	<description>
-		Vehicle owns setup and physics-frame ordering while delegating running gear and drivetrain phases to value-owned components. Configure one [VehicleConfig] resource and exactly-two-wheel [Axle] children before runtime. Setup validation is fail-closed. Configuration and part resources are copied into runtime models; replacing the config or editing those resources does not change active runtime behavior until [method restart]. Restart revalidates the Vehicle's current direct [Axle] children, reapplies the copied resources, and does not respawn the body or hot-swap child [Wheel] topology.
+		Vehicle owns setup and physics-frame ordering while delegating running gear and drivetrain phases to value-owned components. Configure one [VehicleConfig] resource and exactly-two-wheel [Axle] children before runtime. Setup validation is fail-closed. Configuration and part resources are copied into runtime models; replacing the config or editing those resources does not change active runtime behavior until [method restart]. Restart revalidates the Vehicle's current direct [Axle] children, reapplies the copied resources, and does not respawn the body. Removing or freeing an axle or wheel stops the simulation until a restart succeeds with the current children.
 
 		The optional [Marker3D] assigned to [member center_of_mass_marker] is an Inspector convenience for authoring the center of mass. After setup validation succeeds and before running-gear setup begins, each successful setup or restart converts the marker's global position to Vehicle-local coordinates and applies it as [constant RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM]. If the marker is [code]null[/code], Vehicle leaves the [RigidBody3D] center-of-mass mode and value untouched, preserving manual rigid-body configuration.
 
@@ -47,7 +47,7 @@
 		</method>
 		<method name="restart" qualifiers="">
 			<return type="bool" />
-			<description>Revalidates and rebuilds copied runtime state from the current [VehicleConfig], referenced resources, and direct [Axle] children. Reapplies tire, steering, suspension, aerodynamics, ESC, and drivetrain resources without changing child-wheel topology. Existing body transform and linear/angular velocities are preserved. Returns [code]true[/code] and emits [signal vehicle_ready] on success; returns [code]false[/code] and leaves the Vehicle inert on failure.</description>
+			<description>Revalidates and rebuilds copied runtime state from the current [VehicleConfig], referenced resources, and direct [Axle] children. Reapplies tire, steering, suspension, aerodynamics, ESC, and drivetrain resources to the current axles and wheels. Existing body transform and linear/angular velocities are preserved. Returns [code]true[/code] and emits [signal vehicle_ready] on success; returns [code]false[/code] and leaves the Vehicle inert on failure.</description>
 		</method>
 		<method name="set_throttle_input" qualifiers="">
 			<return type="void" />
@@ -82,19 +82,19 @@
 		</method>
 		<method name="shift_down" qualifiers="">
 			<return type="void" />
-			<description>Queues a command to shift down through the gearbox.</description>
+			<description>Queues a command to shift down through the gearbox. A downshift that would take the engine past its redline is ignored.</description>
 		</method>
 		<method name="select_drive" qualifiers="">
 			<return type="void" />
-			<description>Queues a command to select forward drive.</description>
+			<description>Selects a forward gear suited to the current speed. Does nothing when a forward gear is already selected.</description>
 		</method>
 		<method name="select_neutral" qualifiers="">
 			<return type="void" />
-			<description>Queues a command to select neutral.</description>
+			<description>Selects neutral. Repeated calls do not restart the shift.</description>
 		</method>
 		<method name="select_reverse" qualifiers="">
 			<return type="void" />
-			<description>Queues a command to select reverse.</description>
+			<description>Selects reverse. Ignored while the driveshaft turns forward faster than 1.5 rad/s.</description>
 		</method>
 		<method name="set_abs_enabled" qualifiers="">
 			<return type="void" />

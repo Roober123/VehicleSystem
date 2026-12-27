@@ -53,7 +53,7 @@
 		<method name="get_driveshaft_rpm" qualifiers="const">
 			<return type="float" />
 			<description>
-				Returns the driveshaft angular velocity converted to RPM.
+				Returns the driveshaft speed in RPM, which is the drive-share-weighted mean of the driven wheel speeds.
 			</description>
 		</method>
 		<method name="get_clutch_engagement" qualifiers="const">
@@ -83,7 +83,7 @@
 		<method name="get_clutch_slip" qualifiers="const">
 			<return type="float" />
 			<description>
-				Returns signed clutch-row slip in rad/s: engine angular velocity minus signed gear ratio times driveshaft angular velocity. Returns 0.0 in neutral.
+				Returns signed clutch slip in rad/s: engine angular velocity minus signed gear ratio times driveshaft angular velocity. Returns 0.0 in neutral.
 			</description>
 		</method>
 		<method name="get_clutch_slipping" qualifiers="const">

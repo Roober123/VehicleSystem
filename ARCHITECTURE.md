@@ -1,15 +1,15 @@
 # VehicleSystem project architecture
 
 This document expands on the project overview in the main README. Detailed
-drivetrain equations and solver invariants live in the
-[rotational drivetrain guide](../src/Drivetrain/README.md).
+drivetrain equations live in the
+[rotational drivetrain guide](src/Drivetrain/README.md).
 
 ## Component ownership
 
 `Vehicle` is the composition root and performs validated, one-shot setup.
 `VehicleRunningGear` owns axles, wheels, suspension, steering, tires, traction
 control, and aerodynamics. `VehicleDrivetrain` owns the engine, gearbox, clutch,
-driveshaft, rotational network, and optional turbo. `Vehicle` also owns the
+rotational network, and optional turbo. `Vehicle` also owns the
 optional `VehicleStabilityControl`, configured by `ESCData`; aerodynamics
 contains only drag and downforce.
 
@@ -20,7 +20,7 @@ src/
   vehicle.{h,cpp}          composition root and frame ordering
   VehicleRunningGear.*     cached running-gear phases
   VehicleDrivetrain.*      drivetrain composition and commands
-  Drivetrain/              rotational bodies, constraints, and direct network
+  Drivetrain/              engine, gearbox, turbo, and rotational network
   Resources/               VehicleConfig and subsystem configuration resources
   axle.*, wheel.*          axle and wheel physics
 ```
@@ -42,9 +42,17 @@ Aerodynamics, ESC, and turbo resources are optional. Missing `esc_data` or
 `ESCData.enabled == false` disables yaw-control torque. ESC parameters are
 copied during setup and restart, like the other subsystem resources.
 
+Resource setters replace non-finite values with the property default and clamp
+the rest to a usable range. Setup additionally requires positive gear ratios and
+a redline above idle.
+
 Setup reports all major missing-resource and composition errors together. An
-invalid vehicle remains inert, and its configuration cannot be replaced after
-successful initialization.
+invalid vehicle remains inert. Replacing the configuration takes effect on the
+next `Vehicle.restart()`.
+
+`Vehicle` keeps direct pointers to its axles and wheels. When one of those nodes
+is removed or freed, the vehicle releases all of them, warns, and stays inert
+until `restart()` succeeds with the current children.
 
 `DifferentialData` defaults to Open mode. Limited-slip defaults are 25 Nm
 preload, 70% acceleration locking, 30% engine-braking locking, 20.944 Nm per
@@ -69,25 +77,17 @@ inactive in Open and Locked modes.
 At each physics substep, `Vehicle::_integrate_forces` advances clutch logic and
 engine torque, applies current wheel reaction torques, asks
 `VehicleDrivetrain` to solve its rotational network, and then integrates the
-engine, driveshaft, and wheels.
+engine and wheels.
 
-The drivetrain is configured once as a fixed, value-owned program.
-`RotationalBody` stores bounded angular state for the engine, simulated
-driveshaft, and wheels. Each `DrivenAxle` contains its two wheel bodies,
-normalized drive share, and copied `DifferentialSettings`.
+`RotationalBody` stores the angular state of the engine and each wheel. Each
+`DrivenAxle` contains its two wheel bodies, normalized drive share, and copied
+`DifferentialSettings`. The driveshaft turns rigidly with the wheels, so its
+speed is computed from them rather than simulated.
 
-The rotational solve uses one bounded transaction with three phases:
-
-1. Project the coupled clutch and primary drivetrain constraints.
-2. Evaluate and solve axle differential rows using predicted wheel velocities.
-3. Validate all final torques and velocities, then commit them atomically.
-
-Solver calls stage impulses rather than modifying body torque immediately. A
-failure in any phase leaves all bodies untouched. The runtime iterates fixed
-arrays of at most 18 bodies (engine, shaft, and sixteen wheels), so the solve
-does not allocate on the hot path. The complete row equations, coupled
-Schur-complement derivation, and validation boundaries are documented in the
-[drivetrain guide](../src/Drivetrain/README.md).
+The solve computes one clutch torque directly, limited by clutch capacity, and
+then one torque per axle differential, limited by its capacity. It uses fixed
+arrays and does not allocate. The equations are in the
+[drivetrain guide](src/Drivetrain/README.md).
 
 ## Engine and gearbox behavior
 
@@ -109,8 +109,8 @@ engine-block reaction approximation, with no elastic mounts or gearbox housing
 reaction model. `get_engine_reaction_telemetry()` exposes the completed sample.
 
 Gear changes are command based and support automatic and semi-automatic modes.
-The drivetrain solve receives the substep duration, signed gearbox ratio,
-clutch engagement, and clutch capacity directly.
+The drivetrain solve receives the substep duration, signed gearbox ratio, and
+current clutch capacity directly.
 
 `VehicleEngine` samples effective drive torque once per substep and reuses the
 value for torque application and telemetry. Its rev limiter cuts combustion at
@@ -119,6 +119,10 @@ to the turbo while the limiter is active, so limiting does not behave like a
 throttle lift. A 110% redline ceiling remains as an emergency bound.
 
 ## Running gear, telemetry, and skid marks
+
+The ground ray starts up to 0.5 m above the wheel mount and ignores the vehicle's
+own body, so a wheel keeps its contact when a hard landing pushes the mount below
+the surface. Compression beyond the suspension length adds a stiffer bump stop.
 
 Frame phases apply suspension, aerodynamics, and ESC before drivetrain/tire
 substeps. ESC retains the bicycle-model yaw target, lateral-acceleration limit,
@@ -134,11 +138,11 @@ grip changes without replacing tire data.
 
 `VehicleTelemetry` consumes snapshots with a cached wheel layout, bounded
 per-wheel arrays, and wheel-reference helpers for RPM, force, and compact tire
-telemetry dictionaries. Successful drivetrain solves retain scalar clutch
-telemetry; neutral reports zero torque and slip with `slipping == false`.
+telemetry dictionaries. Drivetrain solves retain scalar clutch telemetry; neutral reports zero torque and slip with `slipping == false`.
 
 `TireSkid` produces load-normalized marks for wheelspin, braking, lateral slip,
 and stationary burnouts. It stores 2,048 cross-sections in an oldest-replacing
 ring, samples moving marks every 0.10 m, and renders independent alpha-weighted
 quads. Onset filters reject ordinary cornering scrub and brief shift
-transients. Marks do not fade with time.
+transients. Marks do not fade with time. Each node stays a top-level child of its
+wheel, so marks remain in world space and are freed with the vehicle.

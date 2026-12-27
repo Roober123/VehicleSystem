@@ -1,188 +1,82 @@
 # Rotational drivetrain flow
 
-`RotationalNetwork` is a setup-once, value-owned program for one engine,
-one simulated driveshaft, and up to eight driven two-wheel axles. `configure`
-copies the validated axle program and builds one fixed primary constraint; solving
-does not discover topology or allocate.
+`RotationalNetwork` connects one engine to up to eight driven two-wheel axles
+through one clutch and one differential per axle. `configure` copies the axles
+once during setup; `solve` runs every substep on fixed arrays and does not
+allocate or search the scene.
 
-## Bodies and constraints
+## Bodies
 
-Each `RotationalBody` owns angular velocity, inertia, pending torque, and
-effective torque. An axle owns two wheel bodies, a positive drive share, and a
-`DifferentialSettings` policy. Shares are normalized as flat weights, so the
-primary coordinate is
+Each `RotationalBody` owns angular velocity, inertia, pending torque and drag.
+Only the engine and the wheels are simulated bodies.
 
-```text
-shaft_velocity - sum(share * (left_velocity + right_velocity) / 2) = 0
-```
-
-The corresponding `VelocityConstraint` has coefficient `+1` for the shaft and
-`-share/2` for each wheel. Its scalar solve uses
-`requested_impulse = -residual / sum(coefficient^2 / inertia)` and converts the
-impulse to torque with `dt`; there is no inter-axle differential.
-
-When the signed gearbox ratio is non-zero, the clutch constraint is
-`engine_velocity - signed_ratio * shaft_velocity = 0`. Its torque capacity is
-the nonnegative clutch limit multiplied by engagement clamped to `[0, 1]`.
-`ConstraintSolver::solve_clutch` solves this constraint and the primary
-constraint exactly: it clamps the clutch impulse first, then conditions the
-primary impulse so the primary residual remains projected.
-
-## Constraint rows and impulses
-
-`VelocityConstraint` is a sparse row of a Jacobian, `J`. Each
-`ConstraintTerm` contributes a body pointer and scalar coefficient. If the
-bodies' predicted angular velocities form a vector `omega`, the row error is:
+The driveshaft is not one. It turns rigidly with the wheels, so its speed is
+always the share-weighted mean of the driven wheel speeds:
 
 ```text
-e = J * omega = sum(coefficient * angular_velocity)
+shaft_speed = sum(share * (left + right) / 2)
 ```
 
-The solver stores one impulse `lambda` for the row. An impulse is angular
-momentum (torque multiplied by seconds), not torque. With diagonal inertia
-matrix `M`, an uncoupled row requests:
+Shares are normalized to sum to one, and there is no inter-axle differential.
+`GearboxData.driveshaft_drag` is applied to the wheels as
+`-drag * shaft_speed`, distributed by share. The gearbox and telemetry read the
+same `shaft_speed`.
+
+## One substep
+
+`solve(dt, signed_ratio, clutch_capacity, shaft_drag)` does three things in
+order. Each one adds torque to the bodies' pending torque, and
+`predict_angular_velocity(dt)` includes everything already pending.
+
+1. **Shaft drag** is added to the wheels.
+2. **Clutch** (skipped in neutral, ratio zero). Find the torque that would make
+   `engine = ratio * shaft` at the end of the substep, then limit it to what the
+   clutch can carry:
+
+   ```text
+   slip        = engine - ratio * shaft                     (predicted speeds)
+   inverse     = 1/I_engine + ratio^2 * sum((share/2)^2 / I_wheel)
+   requested   = slip / (inverse * dt)
+   transmitted = clamp(requested, -capacity, +capacity)
+   ```
+
+   The engine receives `-transmitted`; each wheel receives
+   `ratio * transmitted * share / 2`. If the clamp was active, the clutch is
+   slipping. Capacity is `clutch_max_torque` times the clutch engagement.
+3. **Differentials.** For each axle, find the torque that would equalize its two
+   wheels, limit it to the differential's capacity, and move it from the faster
+   wheel to the slower one. Open has zero capacity, Locked has no limit, and
+   Limited Slip uses preload, power/coast ratio, slip-sensitive gain and the
+   maximum lock torque.
+
+The order matters: differential capacity depends on the torque arriving at the
+axle and on the wheel speeds after the clutch has acted.
+
+`Vehicle::_integrate_forces` advances clutch logic, engine torque and tire
+torques, calls `VehicleDrivetrain::solve_network`, and then integrates the engine
+and the wheels.
+
+### Example
+
+An engine with inertia 0.5 turns at 100 rad/s. The car is at rest in a gear with
+ratio 10, driving one axle whose wheels have inertia 1 each. With `dt = 0.01`:
 
 ```text
-lambda = -e / (J * M^-1 * J^T)
+inverse   = 1/0.5 + 100 * (0.25/1 + 0.25/1) = 52
+requested = 100 / (52 * 0.01)               = 192 Nm
 ```
 
-The implementation calls the denominator `inverse_mass`. It stages the impulse
-in the transaction and reports equivalent torque as `lambda / dt`. A finite
-torque capacity is converted to the impulse limit `capacity * dt` before it is
-clamped.
+A 150 Nm clutch slips: the engine loses 150 Nm and each wheel gains
+`10 * 150 / 2 = 750 Nm`.
 
-## Coupled clutch-primary Schur solve
+## Gear commands
 
-At the beginning of the clutch phase, both the fixed primary row and transient
-clutch row are evaluated against predicted velocities. Write their residuals
-as `e_p` and `e_c`, and define:
-
-```text
-A = J_p * M^-1 * J_p^T   (primary_mass)
-B = J_p * M^-1 * J_c^T   (cross_mass)
-C = J_c * M^-1 * J_c^T   (clutch_mass)
-```
-
-`cross_inverse_mass` includes only bodies shared by both rows, so `B` is the
-shared shaft contribution here. With primary impulse `lambda_p` and clutch
-impulse `lambda_c`, exact coupled projection gives:
-
-```text
-A * lambda_p + B * lambda_c = -e_p
-B * lambda_p + C * lambda_c = -e_c
-```
-
-Eliminating the primary impulse produces the Schur complement:
-
-```text
-lambda_p = -(e_p + B * lambda_c) / A
-
-(C - B^2 / A) * lambda_c
-    = -(e_c - B * e_p / A)
-```
-
-This maps directly to `RotationalConstraint.cpp`:
-
-```text
-conditioned_mass = clutch_mass
-                 - cross_mass * cross_mass / primary_mass;
-requested_clutch = -(clutch_residual
-                     - cross_mass * primary_residual / primary_mass)
-                   / conditioned_mass;
-requested_primary = -(primary_residual
-                     + cross_mass * requested_clutch)
-                   / primary_mass;
-```
-
-The solver rejects a non-finite or non-positive conditioned mass: after the
-primary direction is removed, the clutch row must still have a usable
-independent direction.
-
-### Capacity ordering
-
-The clutch impulse is clamped first to
-`[-capacity * dt, +capacity * dt]`. The primary impulse is then recomputed from
-the applied clutch impulse:
-
-```text
-applied_primary = -(primary_residual
-                    + cross_mass * applied_clutch)
-                  / primary_mass;
-```
-
-This keeps the primary equation exactly projected when the clutch cannot
-supply its requested impulse. The clutch row may retain residual slip:
-
-```text
-clutch_slip = clutch_residual
-             + cross_mass * applied_primary
-             + clutch_mass * applied_clutch;
-```
-
-With a zero signed ratio there is no clutch row, so the primary is solved as
-one unrestricted scalar row. For a coupled solve, both impulses are inserted
-into a candidate solver and copied back only when every check succeeds; invalid
-arithmetic cannot leave half of the pair staged.
-
-### Numerical example
-
-Suppose `A = 2`, `B = 1`, `C = 1.5`, `e_p = 0.4`, and `e_c = -0.2` in
-consistent impulse/velocity units:
-
-```text
-C - B^2/A = 1.0
-requested_clutch = -(-0.2 - 1*0.4/2) / 1.0 = 0.4
-requested_primary = -(0.4 + 1*0.4) / 2 = -0.4
-```
-
-If capacity permits only `0.25` impulse, the primary is recomputed as
-`-(0.4 + 0.25)/2 = -0.325`. The primary equation remains exact, while the
-clutch retains `-0.15` residual slip. At `dt = 0.1`, an impulse of `0.25`
-corresponds to `2.5` torque; the other numerical values above are impulses,
-not torques.
-
-## Differential phase
-
-After that solve, each axle carrier is computed from the **predicted** left and
-right velocities in the transaction (`(left + right) / 2`), and its relative
-coordinate is `left - right`. Open axles omit a relative constraint; Locked
-axles use unbounded capacity; Limited Slip derives bounded capacity from
-preload, power/coast ratio, slip-sensitive gain, and maximum-lock torque.
-Relative constraints are transient and exist only for the current solve.
-
-## One transaction, three physical phases
-
-`RotationalNetwork::solve` creates one `ConstraintSolver(dt)` transaction for
-the substep. `solve` handles a scalar constraint, `solve_clutch` handles the exact
-coupled clutch/primary constraints, and `predict_velocity` exposes the current
-predicted wheel speeds for the differential phase. These solve methods only
-accumulate impulses in the transaction; they do not mutate body torques.
-
-1. **Clutch-primary:** solve the coupled constraints against the shaft. The
-   staged primary impulse is exposed as `primary_applied_torque` (`lambda_p /
-   dt`), while telemetry retains requested and applied clutch torque and slip.
-2. **Differentials:** use predicted left/right wheel speeds to evaluate each
-   axle policy. Transmitted axle torque is
-   `(-primary_applied_torque) * share`; solve each non-open relative constraint.
-3. **Commit:** `commit` validates every final torque sum and predicted velocity,
-   then adds all body torques in one mutation pass. A failed phase leaves bodies
-   untouched.
-
-The ordering is significant: differential capacity depends on the primary
-reaction and on wheel speeds after the clutch-primary projection. Solving the
-differentials first would use stale velocities and a different transmitted
-torque for that substep.
-
-`Vehicle::_integrate_forces` advances clutch logic and engine torque, applies
-the current wheel reaction torques, calls `VehicleDrivetrain::solve_network`
-for each substep, and integrates the engine, shaft, and wheels afterward.
-`solve_network` passes the substep `dt`, effective signed ratio, engagement,
-and clutch capacity directly to the network.
-
-The transaction covers at most 18 unique bodies (engine, shaft, and sixteen
-wheels). Runtime checks protect divisions, products, capacity clamps, and
-accumulation from arithmetic failure after setup preconditions have been
-established.
+- A repeated command never restarts its own shift.
+- A new command during a shift continues from the current clutch position.
+- `select_drive` picks the lowest forward gear that stays below the upshift
+  point at the current speed.
+- A manual downshift that would take the engine past its redline is ignored.
+- In automatic, braking at a standstill selects reverse, also from neutral.
 
 ## Optional turbo
 
@@ -191,8 +85,8 @@ established.
 resource, the engine keeps its naturally aspirated air-charge ratio of `1.0`.
 `TurboData` exposes only `max_boost_bar` (bar above atmospheric, default
 `1.0`), `full_boost_rpm` (RPM, default `3000`), and `lag_seconds` (seconds,
-default `0.6`); response constants remain internal to the runtime. Values are
-authored within their Inspector ranges and copied from a valid configuration.
+default `0.6`); response constants remain internal to the runtime. The
+resource keeps values within usable bounds; setup copies them.
 `Turbo::update` assumes its caller supplies a positive physics timestep.
 
 For a valid configuration, the runtime maintains normalized shaft energy in
@@ -213,9 +107,12 @@ same substep.
 
 ## Validation ownership
 
-| Boundary | Checks | Why it remains |
-| --- | --- | --- |
-| `configure` (once) | Distinct valid engine/shaft/wheel bodies, finite positive inertias, 1-8 axles, positive shares, valid differential settings, and fixed-constraint construction | Topology and policy become immutable inputs for every substep. |
-| Public `solve` | Configured state plus finite `dt > 0`, signed ratio, engagement, and clutch limit | Rejects invalid external frame/control values at the API boundary. |
-| `ConstraintSolver` constraint operations | Trust those preconditions; guard finite residuals/masses, positive conditioned mass, finite impulses/slips, and bounded accumulation | Runtime values can still overflow or become infeasible while constraints are solved. |
-| `commit` | Final torque sums and predicted velocities are finite before any mutation | Preserves atomic failure behavior: no partial drivetrain update. |
+| Boundary | Checks |
+| --- | --- |
+| Resource setters | Replace non-finite values with the default and clamp the rest to a usable range, so inertias, ratios and capacities are always usable. |
+| `VehicleSetupValidation` | Required resources, axle and wheel layout, at least one positive gear ratio, redline above idle. |
+| `RotationalNetwork::configure` | 1-8 axles, two distinct wheels each, positive finite shares. A rejected call keeps the previous configuration. |
+| `RotationalNetwork::solve` | Finite `dt > 0`. Otherwise the call does nothing. |
+
+If an axle or wheel node leaves the vehicle, `clear` drops every wheel reference
+and the vehicle stops simulating until `Vehicle.restart()`.

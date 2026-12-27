@@ -13,8 +13,7 @@ through GDExtension.
   differentials.
 - Per-wheel suspension, steering, tire forces, ABS, traction control, and
   runtime grip adjustment.
-- Transactional rotational constraint solving with atomic validation and no
-  hot-path allocation.
+- Direct clutch and differential solve with no hot-path allocation.
 - Vehicle telemetry and load-normalized skid marks for wheelspin, braking,
   lateral slip, and stationary burnouts.
 - Designed to run at 120 Hz without substeps for typical vehicles, with
@@ -47,6 +46,7 @@ godot --headless --path project Test/drivetrain_regression.tscn
 godot --headless --path project Test/production_grounded_trace.tscn
 godot --headless --path project --script Test/tuning_resources.gd
 godot --headless --path project --script Test/engine_reaction.gd
+godot --headless --fixed-fps 120 --path project --script Test/vehicle_behavior.gd
 ```
 
 ## Configuration at a glance
@@ -61,9 +61,8 @@ are reported during setup and remain inert.
 
 See [Project architecture](ARCHITECTURE.md) for component ownership,
 configuration rules, runtime ordering, limits, and notable simulation behavior.
-See [Rotational drivetrain flow](src/Drivetrain/README.md) for the constraint
-model, Schur-complement clutch solve, differential policies, transaction
-semantics, and turbo model.
+See [Rotational drivetrain flow](src/Drivetrain/README.md) for the clutch and
+differential equations, gear commands, and turbo model.
 
 ## Tuning
 
