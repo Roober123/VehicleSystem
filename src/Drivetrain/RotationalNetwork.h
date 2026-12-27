@@ -3,13 +3,12 @@
 #include <array>
 #include <cstddef>
 
-#include "Drivetrain/RotationalConstraint.h"
+#include "Drivetrain/RotationalBody.h"
 #include "Resources/differential_data.h"
 
 namespace godot {
 
-/// Differential policy copied from DifferentialData during setup. Runtime
-/// capacity is returned directly; invalid inputs produce NaN.
+/// Differential policy copied from DifferentialData during setup.
 struct DifferentialSettings {
 	DifferentialData::Mode mode = DifferentialData::OPEN;
 	real_t preload_torque = real_t{0.0};
@@ -19,21 +18,18 @@ struct DifferentialSettings {
 	real_t max_lock_torque = real_t{0.0};
 
 	static DifferentialSettings from_resource(const Ref<DifferentialData> &data);
-	bool is_valid() const;
+	/// Largest torque the differential may move between its two wheels.
 	real_t capacity(real_t transmitted_torque, real_t carrier_velocity,
 			real_t relative_slip) const;
 };
 
-/// Runtime value for one driven two-wheel axle. `share` is the setup weight;
-/// RotationalNetwork::configure normalizes the stored copy before using it in
-/// the fixed primary constraint.
+/// One driven two-wheel axle. `share` is a setup weight; configure() stores a
+/// normalized copy.
 struct DrivenAxle {
 	RotationalBody *left = nullptr;
 	RotationalBody *right = nullptr;
 	real_t share = real_t{0.0};
 	DifferentialSettings differential;
-
-	bool is_valid() const;
 };
 
 struct ClutchTelemetry {
@@ -45,43 +41,41 @@ struct ClutchTelemetry {
 	bool slipping = false;
 };
 
-/// Value-owned direct rotational network. Setup stores only the primary constraint,
-/// axle bodies, normalized share copies, and differential settings. Carrier
-/// and relative coordinates are computed from the two wheel bodies at each
-/// solve; no per-axle constraints are retained.
+/// Couples the engine to the driven wheels through one clutch and one
+/// differential per axle.
+///
+/// The driveshaft turns rigidly with the wheels, so it is not a simulated body:
+/// its speed is the share-weighted mean of the driven wheel speeds.
 class RotationalNetwork {
 public:
 	static constexpr std::size_t MAX_AXLES = 8;
-	static constexpr std::size_t MAX_WHEELS = MAX_AXLES * 2;
-	static constexpr std::size_t MAX_BODIES = MAX_WHEELS + 2;
 
-	bool configure(RotationalBody *engine_body, RotationalBody *shaft_body,
-			const std::array<DrivenAxle, MAX_AXLES> &axles,
-			std::size_t axle_count);
-	bool configure(RotationalBody &engine_body, RotationalBody &shaft_body,
-			const std::array<DrivenAxle, MAX_AXLES> &axles,
-			std::size_t axle_count) {
-		return configure(&engine_body, &shaft_body, axles, axle_count);
-	}
+	/// Stores the axles with shares normalized to sum to one. On failure the
+	/// previous configuration is kept.
+	bool configure(RotationalBody &engine_body,
+			const std::array<DrivenAxle, MAX_AXLES> &input_axles,
+			std::size_t input_axle_count);
+	/// Drops every body reference. solve() then does nothing.
+	void clear();
 
 	std::size_t get_axle_count() const { return axle_count; }
+	real_t get_shaft_speed() const;
 
-	/// Solve one direct drivetrain substep and atomically commit all staged
-	/// torques. The clutch telemetry is reset on entry and retained on success.
-	bool solve(real_t dt, real_t signed_ratio, real_t engagement,
-			real_t clutch_max_torque);
-	const ClutchTelemetry &get_clutch_telemetry() const {
-		return clutch_telemetry;
-	}
+	/// Adds this substep's clutch, shaft drag and differential torques to the
+	/// bodies' pending torque. A zero ratio is neutral.
+	void solve(real_t dt, real_t signed_ratio, real_t clutch_capacity,
+			real_t shaft_drag = real_t{0.0});
+	const ClutchTelemetry &get_clutch_telemetry() const { return clutch; }
 
 private:
 	RotationalBody *engine = nullptr;
-	RotationalBody *shaft = nullptr;
-	VelocityConstraint primary_constraint;
 	std::array<DrivenAxle, MAX_AXLES> axles{};
 	std::size_t axle_count = 0;
-	bool configured = false;
-	ClutchTelemetry clutch_telemetry;
+	ClutchTelemetry clutch;
+
+	void add_shaft_torque(real_t torque);
+	real_t solve_clutch(real_t dt, real_t signed_ratio, real_t capacity);
+	void solve_differential(const DrivenAxle &axle, real_t axle_torque, real_t dt);
 };
 
 } // namespace godot

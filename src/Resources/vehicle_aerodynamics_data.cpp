@@ -1,5 +1,7 @@
 #include "vehicle_aerodynamics_data.h"
 
+#include "bounded_value.h"
+
 namespace godot {
 
 void VehicleAerodynamicsData::_bind_methods() {
@@ -12,10 +14,10 @@ void VehicleAerodynamicsData::_bind_methods() {
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "downforce_coefficient", PROPERTY_HINT_RANGE, "0.0,5.0,0.01,or_greater"), "set_downforce_coefficient", "get_downforce_coefficient");
 }
 
-void VehicleAerodynamicsData::set_drag_coefficient(real_t v) { drag_coefficient = v; }
+void VehicleAerodynamicsData::set_drag_coefficient(real_t v) { drag_coefficient = bounded(v, real_t{0.0}, real_t{1000.0}, real_t{0.35}); }
 real_t VehicleAerodynamicsData::get_drag_coefficient() const { return drag_coefficient; }
 
-void VehicleAerodynamicsData::set_downforce_coefficient(real_t v) { downforce_coefficient = v; }
+void VehicleAerodynamicsData::set_downforce_coefficient(real_t v) { downforce_coefficient = bounded(v, real_t{0.0}, real_t{1000.0}, real_t{0.15}); }
 real_t VehicleAerodynamicsData::get_downforce_coefficient() const { return downforce_coefficient; }
 
 } // namespace godot

@@ -26,7 +26,6 @@ void Gearbox::configure(const Ref<GearboxData> &data) {
     clutch_engage_speed = data->get_clutch_engage_speed();
     clutch_disengage_speed = data->get_clutch_disengage_speed();
     automatic = data->get_auto_mode();
-    driveshaft->set_drag(data->get_driveshaft_drag());
 
     current_gear = 0;
     target_gear = 0;
@@ -44,15 +43,10 @@ void Gearbox::compute_phase_times() {
     change_duration = shift_time * real_t{0.2};
 }
 
-real_t Gearbox::get_effective_ratio() const {
-    if (current_gear == 0)
+real_t Gearbox::get_ratio(int gear) const {
+    if (gear == 0 || gear > get_gear_count())
         return real_t{0.0};
-    if (current_gear < 0)
-        return reverse_ratio * final_drive;
-    const int index = current_gear - 1;
-    if (index < 0 || index >= static_cast<int>(gear_ratios.size()))
-        return final_drive;
-    return gear_ratios[index] * final_drive;
+    return (gear < 0 ? reverse_ratio : gear_ratios[gear - 1]) * final_drive;
 }
 
 void Gearbox::update_shifting_logic(real_t dt) {
@@ -70,12 +64,12 @@ void Gearbox::update_shifting_logic(real_t dt) {
 
 void Gearbox::shift_automatic(real_t dt) {
     (void)dt;
-    const real_t engine_rpm_norm = get_current_rpm_normalized();
-    const real_t driveshaft_rpm_norm = get_driveshaft_rpm_normalized();
+    const real_t engine_rpm_norm = engine->get_rpm_normalized();
+    const real_t driveshaft_rpm_norm = get_reflected_rpm_normalized(current_gear);
 
     if (current_gear == 0) {
         if (engine->throttle > real_t{0.1} && engine_rpm_norm < real_t{0.3})
-            start_shift(1);
+            select_drive();
         return;
     }
 
@@ -95,8 +89,7 @@ void Gearbox::shift_manual() {
         return;
 
     const int requested_direction = shift_input;
-    const real_t driveshaft_omega = std::abs(driveshaft->get_angular_velocity());
-    const bool nearly_stopped = driveshaft_omega < real_t{1.5};
+    const bool nearly_stopped = std::abs(shaft_speed) < real_t{1.5};
     int target = current_gear + requested_direction;
 
     if (requested_direction > 0) {
@@ -111,7 +104,10 @@ void Gearbox::shift_manual() {
             target = 0;
     }
 
-    if (target != current_gear)
+    // Refuse a downshift that would drive the engine past its redline.
+    const bool over_rev = requested_direction < 0 && target > 0 &&
+            get_reflected_rpm(target) > engine->get_redline_rpm();
+    if (!over_rev)
         start_shift(target);
     shift_input = 0;
 }
@@ -127,7 +123,7 @@ void Gearbox::update_clutch_logic(real_t dt, real_t brake_input, real_t throttle
         if (brake_input > both_threshold && throttle_input > both_threshold) {
             clutch_engagement = real_t{0.0};
         } else if (brake_input > real_t{0.05}) {
-            const real_t driveshaft_speed = std::abs(get_driveshaft_rpm_normalized());
+            const real_t driveshaft_speed = std::abs(get_reflected_rpm_normalized(current_gear));
             const real_t speed_factor = std::clamp(
                 driveshaft_speed / real_t{0.15}, real_t{0.0}, real_t{1.0});
             const real_t brake_clutch = speed_factor +
@@ -147,7 +143,7 @@ void Gearbox::update_clutch_logic(real_t dt, real_t brake_input, real_t throttle
             clutch_engagement = real_t{0.0};
             state = ShiftState::GearChange;
             shift_timer = real_t{0.0};
-            perform_gear_change();
+            current_gear = target_gear;
         }
         break;
     }
@@ -184,14 +180,34 @@ void Gearbox::update_clutch_logic(real_t dt, real_t brake_input, real_t throttle
     }
 }
 
+// A repeated command must not restart its own shift, and a new command during a
+// shift continues from the current clutch position.
 void Gearbox::start_shift(int gear) {
+    if (gear == target_gear)
+        return;
     target_gear = gear;
-    state = ShiftState::Disengaging;
-    shift_timer = real_t{0.0};
-}
 
-void Gearbox::perform_gear_change() {
-    current_gear = target_gear;
+    switch (state) {
+    case ShiftState::Idle:
+        state = ShiftState::Disengaging;
+        shift_timer = real_t{0.0};
+        break;
+    case ShiftState::Disengaging:
+        break; // the clutch is already opening
+    case ShiftState::GearChange:
+        current_gear = gear;
+        shift_timer = real_t{0.0};
+        break;
+    case ShiftState::ReEngaging: {
+        // smooth_step(t) == 1 - smooth_step(1 - t), so mirroring the phase keeps
+        // engagement continuous.
+        const real_t engaged_phase = std::clamp<real_t>(
+            shift_timer * clutch_engage_speed, real_t{0.0}, real_t{1.0});
+        shift_timer = (real_t{1.0} - engaged_phase) / clutch_disengage_speed;
+        state = ShiftState::Disengaging;
+        break;
+    }
+    }
 }
 
 void Gearbox::shift_up() {
@@ -204,38 +220,35 @@ void Gearbox::shift_down() {
         shift_input = -1;
 }
 
-real_t Gearbox::get_current_rpm_normalized() const {
-    return engine->get_rpm_normalized();
+real_t Gearbox::get_reflected_rpm(int gear) const {
+    constexpr real_t ang_to_rpm = 60.0 / (2.0 * Math_PI);
+    return shaft_speed * get_ratio(gear) * ang_to_rpm;
 }
 
-real_t Gearbox::get_driveshaft_rpm_normalized() const {
-    const real_t ratio = get_effective_ratio();
-    if (ratio == real_t{0.0})
-        return real_t{0.0};
-
-    constexpr real_t ang_to_rpm = 60.0 / (2.0 * Math_PI);
-    const real_t reflected_rpm = driveshaft->get_angular_velocity() * ratio * ang_to_rpm;
+real_t Gearbox::get_reflected_rpm_normalized(int gear) const {
     const real_t range = engine->get_redline_rpm() - engine->get_idle_rpm();
-    if (range <= real_t{0.0})
+    if (get_ratio(gear) == real_t{0.0} || range <= real_t{0.0})
         return real_t{0.0};
-    return (reflected_rpm - engine->get_idle_rpm()) / range;
+    return (get_reflected_rpm(gear) - engine->get_idle_rpm()) / range;
 }
 
 void Gearbox::select_reverse() {
-    if (current_gear == -1)
-        return;
-    if (driveshaft->get_angular_velocity() < real_t{1.5})
+    if (shaft_speed < real_t{1.5})
         start_shift(-1);
 }
 
 void Gearbox::select_drive() {
-    if (current_gear != 1)
-        start_shift(1);
+    if (target_gear > 0)
+        return;
+    int gear = 1;
+    while (gear < get_gear_count() &&
+            get_reflected_rpm_normalized(gear) >= upshift_ratio)
+        ++gear;
+    start_shift(gear);
 }
 
 void Gearbox::select_neutral() {
-    if (current_gear != 0)
-        start_shift(0);
+    start_shift(0);
 }
 
 } // namespace godot

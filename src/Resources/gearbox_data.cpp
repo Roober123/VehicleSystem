@@ -1,5 +1,7 @@
 #include "gearbox_data.h"
 
+#include "bounded_value.h"
+
 namespace godot {
 
 void GearboxData::_bind_methods() {
@@ -64,7 +66,7 @@ PackedFloat64Array GearboxData::get_gear_ratios() const {
 }
 
 void GearboxData::set_final_drive(real_t p_value) {
-    final_drive = p_value;
+    final_drive = bounded(p_value, real_t{0.01}, real_t{1000.0}, real_t{3.73});
 }
 
 real_t GearboxData::get_final_drive() const {
@@ -72,7 +74,7 @@ real_t GearboxData::get_final_drive() const {
 }
 
 void GearboxData::set_clutch_max_torque(real_t p_value) {
-    clutch_max_torque = p_value;
+    clutch_max_torque = bounded(p_value, real_t{0.0}, real_t{1000000.0}, real_t{400.0});
 }
 
 real_t GearboxData::get_clutch_max_torque() const {
@@ -80,7 +82,7 @@ real_t GearboxData::get_clutch_max_torque() const {
 }
 
 void GearboxData::set_reverse_ratio(real_t p_value) {
-    reverse_ratio = p_value;
+    reverse_ratio = bounded(p_value, real_t{-1000.0}, real_t{-0.01}, real_t{-3.0});
 }
 
 real_t GearboxData::get_reverse_ratio() const {
@@ -88,7 +90,7 @@ real_t GearboxData::get_reverse_ratio() const {
 }
 
 void GearboxData::set_shift_time(real_t p_value) {
-    shift_time = p_value;
+    shift_time = bounded(p_value, real_t{0.0}, real_t{60.0}, real_t{0.25});
 }
 
 real_t GearboxData::get_shift_time() const {
@@ -96,7 +98,7 @@ real_t GearboxData::get_shift_time() const {
 }
 
 void GearboxData::set_clutch_engage_speed(real_t p_value) {
-    clutch_engage_speed = p_value;
+    clutch_engage_speed = bounded(p_value, real_t{0.01}, real_t{1000.0}, real_t{10.0});
 }
 
 real_t GearboxData::get_clutch_engage_speed() const {
@@ -104,7 +106,7 @@ real_t GearboxData::get_clutch_engage_speed() const {
 }
 
 void GearboxData::set_clutch_disengage_speed(real_t p_value) {
-    clutch_disengage_speed = p_value;
+    clutch_disengage_speed = bounded(p_value, real_t{0.01}, real_t{1000.0}, real_t{10.0});
 }
 
 real_t GearboxData::get_clutch_disengage_speed() const {
@@ -112,7 +114,7 @@ real_t GearboxData::get_clutch_disengage_speed() const {
 }
 
 void GearboxData::set_upshift_rpm(real_t p_value) {
-    upshift_rpm_ratio = p_value;
+    upshift_rpm_ratio = bounded(p_value, real_t{0.0}, real_t{1.0}, real_t{0.8});
 }
 
 real_t GearboxData::get_upshift_rpm() const {
@@ -120,7 +122,7 @@ real_t GearboxData::get_upshift_rpm() const {
 }
 
 void GearboxData::set_downshift_rpm(real_t p_value) {
-    downshift_rpm_ratio = p_value;
+    downshift_rpm_ratio = bounded(p_value, real_t{0.0}, real_t{1.0}, real_t{0.25});
 }
 
 real_t GearboxData::get_downshift_rpm() const {
@@ -136,7 +138,7 @@ bool GearboxData::get_auto_mode() const {
 }
 
 void GearboxData::set_driveshaft_drag(real_t p_value) {
-    driveshaft_drag = p_value;
+    driveshaft_drag = bounded(p_value, real_t{0.0}, real_t{100.0}, real_t{0.05});
 }
 
 real_t GearboxData::get_driveshaft_drag() const {

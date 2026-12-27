@@ -4,7 +4,6 @@
 #include <cmath>
 
 #include "godot_cpp/classes/engine.hpp"
-#include "godot_cpp/classes/scene_tree.hpp"
 #include "godot_cpp/classes/surface_tool.hpp"
 
 namespace godot {
@@ -20,7 +19,10 @@ void TireSkid::_ready() {
     if (Engine::get_singleton()->is_editor_hint())
         return;
 
-    reparent_needed = true;
+    // Marks stay where they were laid instead of moving with the wheel, while
+    // the node remains owned (and freed) by it.
+    set_as_top_level(true);
+    set_transform(Transform3D());
 
     material.instantiate();
     material->set_albedo(Color(real_t{0.05}, real_t{0.05}, real_t{0.05}, real_t{1.0}));
@@ -39,16 +41,6 @@ void TireSkid::_ready() {
 }
 
 void TireSkid::_process(double) {
-    if (reparent_needed) {
-        reparent_needed = false;
-        Node *parent = get_parent();
-        if (parent != nullptr && is_inside_tree()) {
-            Node *root = get_tree()->get_current_scene();
-            if (root != nullptr && root != parent)
-                reparent(root, true);
-        }
-    }
-
     if (mesh_dirty) {
         rebuild_skip = (rebuild_skip + 1) % 3;
         if (rebuild_skip == 0) {

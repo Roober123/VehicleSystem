@@ -1,5 +1,7 @@
 #include "vehicle_engine_data.h"
 
+#include "bounded_value.h"
+
 namespace godot {
 
 void VehicleEngineData::_bind_methods() {
@@ -50,7 +52,7 @@ Ref<Curve> VehicleEngineData::get_torque_curve() const {
 
 // Idle RPM
 void VehicleEngineData::set_idle_rpm(real_t p_rpm) {
-    idle_rpm = p_rpm;
+    idle_rpm = bounded(p_rpm, real_t{1.0}, real_t{100000.0}, real_t{850.0});
 }
 
 real_t VehicleEngineData::get_idle_rpm() const {
@@ -59,7 +61,7 @@ real_t VehicleEngineData::get_idle_rpm() const {
 
 // Redline RPM
 void VehicleEngineData::set_redline_rpm(real_t p_rpm) {
-    redline_rpm = p_rpm;
+    redline_rpm = bounded(p_rpm, real_t{1.0}, real_t{100000.0}, real_t{5000.0});
 }
 
 real_t VehicleEngineData::get_redline_rpm() const {
@@ -68,7 +70,7 @@ real_t VehicleEngineData::get_redline_rpm() const {
 
 // Inertia
 void VehicleEngineData::set_inertia(real_t p_inertia) {
-    inertia = p_inertia;
+    inertia = bounded(p_inertia, real_t{0.001}, real_t{10000.0}, real_t{1.0});
 }
 
 real_t VehicleEngineData::get_inertia() const {
@@ -77,7 +79,7 @@ real_t VehicleEngineData::get_inertia() const {
 
 // Max torque
 void VehicleEngineData::set_max_torque(real_t p_torque) {
-    max_torque = p_torque;
+    max_torque = bounded(p_torque, real_t{0.0}, real_t{1000000.0}, real_t{300.0});
 }
 
 real_t VehicleEngineData::get_max_torque() const {
@@ -86,7 +88,7 @@ real_t VehicleEngineData::get_max_torque() const {
 
 // Engine drag
 void VehicleEngineData::set_engine_drag(real_t p_drag) {
-    engine_drag = p_drag;
+    engine_drag = bounded(p_drag, real_t{0.0}, real_t{1000.0}, real_t{0.02});
 }
 
 real_t VehicleEngineData::get_engine_drag() const {
@@ -95,7 +97,7 @@ real_t VehicleEngineData::get_engine_drag() const {
 
 // Engine braking
 void VehicleEngineData::set_engine_braking(real_t p_braking) {
-    engine_braking = p_braking;
+    engine_braking = bounded(p_braking, real_t{0.0}, real_t{1000.0}, real_t{0.5});
 }
 
 real_t VehicleEngineData::get_engine_braking() const {

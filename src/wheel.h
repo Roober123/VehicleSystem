@@ -20,6 +20,7 @@ class Wheel : public Node3D {
     real_t stiffness = 1.0;
     real_t damping = 1.0;
     real_t suspension_length = 1.0;
+    real_t ray_lift = 0.0;
     real_t tire_width = 0.3;
     real_t suspension_rebound_force = 0.0;
     real_t radius = 0.3;
@@ -93,6 +94,7 @@ class Wheel : public Node3D {
 
     protected:
     static void _bind_methods();
+    void _notification(int p_what);
 
     public:
     Wheel() = default;

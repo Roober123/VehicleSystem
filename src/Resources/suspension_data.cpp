@@ -1,5 +1,7 @@
 #include "suspension_data.h"
 
+#include "bounded_value.h"
+
 namespace godot {
 
 void SuspensionData::_bind_methods() {
@@ -21,7 +23,7 @@ void SuspensionData::_bind_methods() {
 }
 
 void SuspensionData::set_suspension_length(real_t value) {
-    suspension_length = value;
+    suspension_length = bounded(value, real_t{0.01}, real_t{10.0}, real_t{1.0});
 }
 
 real_t SuspensionData::get_suspension_length() {
@@ -29,7 +31,7 @@ real_t SuspensionData::get_suspension_length() {
 }
 
 void SuspensionData::set_rest_compression(real_t value) {
-    rest_compression = value;
+    rest_compression = bounded(value, real_t{0.01}, real_t{1.0}, real_t{0.25});
 }
 
 real_t SuspensionData::get_rest_compression() {
@@ -37,7 +39,7 @@ real_t SuspensionData::get_rest_compression() {
 }
 
 void SuspensionData::set_damping_ratio(real_t value) {
-    damping_ratio = value;
+    damping_ratio = bounded(value, real_t{0.0}, real_t{10.0}, real_t{0.5});
 }
 
 real_t SuspensionData::get_damping_ratio() {
@@ -45,7 +47,7 @@ real_t SuspensionData::get_damping_ratio() {
 }
 
 void SuspensionData::set_antiroll_bar_stiffness(real_t value) {
-    antiroll_bar_stiffness = value;
+    antiroll_bar_stiffness = bounded(value, real_t{0.0}, real_t{10000000.0}, real_t{20000.0});
 }
 
 real_t SuspensionData::get_antiroll_bar_stiffness() {

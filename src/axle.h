@@ -25,7 +25,7 @@ protected:
     SteeringRack steering_rack;
 
     static void _bind_methods();
-    void find_children_wheels();
+    void _notification(int p_what);
 
 private:
     bool is_steerable = false;
@@ -59,6 +59,12 @@ public:
 
     void set_steering_rack_data(const Ref<SteeringRackData> &p_data) { steering_rack_data = p_data; }
     Ref<SteeringRackData> get_steering_rack_data() const { return steering_rack_data; }
+
+    /// Rebuild the wheel list from the current child nodes.
+    void refresh_wheels();
+    /// Forget all wheels and stop the owning vehicle's simulation. Called when a
+    /// child wheel leaves, so nothing keeps a pointer to a freed node.
+    void release_wheels();
 
     /// Reapply the current part resources to the copied runtime models.
     /// Topology is intentionally unchanged; this is safe to call on restart.

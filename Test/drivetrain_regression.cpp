@@ -19,7 +19,6 @@
 #include "godot_cpp/variant/packed_vector3_array.hpp"
 #include "godot_cpp/variant/utility_functions.hpp"
 
-#include "Drivetrain/RotationalConstraint.h"
 #include "Drivetrain/RotationalNetwork.h"
 #include "Drivetrain/Gearbox.h"
 #include "Drivetrain/Turbo.h"
@@ -34,6 +33,7 @@
 #include "Resources/vehicle_engine_data.h"
 #include "axle.h"
 #include "SteeringRack.h"
+#include "VehicleDrivetrain.h"
 #include "TireSkid.h"
 #include "VehicleTelemetry.h"
 #include "vehicle.h"
@@ -241,649 +241,230 @@ void test_rotational_body(TestState &state) {
                  "RotationalBody integration clears pending torque");
 }
 
-void test_rotational_constraint(TestState &state) {
-    // Scalar hard row: equalize two bodies while conserving angular momentum
-    // and dissipating (never adding) kinetic energy.
-    RotationalBody first;
-    RotationalBody second;
-    first.set_inertia(real_t{2.0});
-    second.set_inertia(real_t{3.0});
-    first.set_angular_velocity(real_t{4.0});
-    second.set_angular_velocity(real_t{-1.0});
-    VelocityConstraint row;
-    row.add_term(first, real_t{1.0});
-    row.add_term(second, real_t{-1.0});
-    const real_t initial_momentum = first.get_inertia() * first.get_angular_velocity() +
-            second.get_inertia() * second.get_angular_velocity();
-    const real_t initial_energy = real_t{0.5} * first.get_inertia() *
-            first.get_angular_velocity() * first.get_angular_velocity() +
-            real_t{0.5} * second.get_inertia() * second.get_angular_velocity() *
-            second.get_angular_velocity();
-    ConstraintSolver hard_solver(real_t{0.1});
-    const ConstraintSolution hard = hard_solver.solve(row);
-    const bool hard_committed = hard_solver.commit();
-    first.integrate(real_t{0.1});
-    second.integrate(real_t{0.1});
-    const real_t final_momentum = first.get_inertia() * first.get_angular_velocity() +
-            second.get_inertia() * second.get_angular_velocity();
-    const real_t final_energy = real_t{0.5} * first.get_inertia() *
-            first.get_angular_velocity() * first.get_angular_velocity() +
-            real_t{0.5} * second.get_inertia() * second.get_angular_velocity() *
-            second.get_angular_velocity();
-    state.expect(hard.valid && hard_committed && !hard.slipping &&
-                         near(hard.requested_torque, real_t{-60.0}) &&
-                         near(hard.applied_torque, real_t{-60.0}) &&
-                         near(hard.slip, real_t{0.0}) &&
-                         near(first.get_angular_velocity(), real_t{1.0}) &&
-                         near(second.get_angular_velocity(), real_t{1.0}) &&
-                         near(final_momentum, initial_momentum) &&
-                         final_energy <= initial_energy + kEpsilon,
-                     "RotationalConstraint scalar conservation and energy");
-
-    // Capacity is a torque magnitude; the impulse bound is capacity * dt.
-    RotationalBody capacity_left;
-    RotationalBody capacity_right;
-    capacity_left.set_inertia(real_t{1.0});
-    capacity_right.set_inertia(real_t{1.0});
-    capacity_left.set_angular_velocity(real_t{4.0});
-    VelocityConstraint capacity_row;
-    capacity_row.add_term(capacity_left, real_t{1.0});
-    capacity_row.add_term(capacity_right, real_t{-1.0});
-    ConstraintSolver capacity_solver(real_t{0.1});
-    const ConstraintSolution limited =
-            capacity_solver.solve(capacity_row, real_t{5.0});
-    const bool capacity_committed = capacity_solver.commit();
-    state.expect(limited.valid && capacity_committed && limited.slipping &&
-                         near(limited.requested_torque, real_t{-20.0}) &&
-                         near(limited.applied_torque, real_t{-5.0}) &&
-                         near(limited.slip, real_t{3.0}) &&
-                         near(capacity_left.get_pending_torque(), real_t{-5.0}) &&
-                         near(capacity_right.get_pending_torque(), real_t{5.0}),
-                     "RotationalConstraint capacity clamp and slip result");
-
-    // Every term is validated before mutation.  A non-finite row leaves all
-    // existing pending torques untouched.
-    RotationalBody invalid_body;
-    invalid_body.set_inertia(real_t{1.0});
-    invalid_body.set_angular_velocity(real_t{2.0});
-    invalid_body.add_torque(real_t{7.0});
-    VelocityConstraint invalid_row;
-    state.expect(!invalid_row.add_term(
-                         invalid_body,
-                         std::numeric_limits<real_t>::quiet_NaN()),
-                 "VelocityConstraint rejects non-finite coefficient");
-    ConstraintSolver invalid_solver(real_t{0.1});
-    const ConstraintSolution invalid = invalid_solver.solve(invalid_row);
-    state.expect(!invalid.valid && near(invalid_body.get_pending_torque(), real_t{7.0}),
-                 "RotationalConstraint invalid input has no partial mutation");
-
-    // Rows and solver transactions are fixed-capacity.  Fill a row to its 18-term
-    // bound, then verify the 19th term is rejected without changing the row.
-    std::array<RotationalBody, MAX_CONSTRAINT_TERMS + 1> bounded_bodies{};
-    VelocityConstraint bounded_row;
-    bool all_terms_added = true;
-    for (std::size_t i = 0; i < MAX_CONSTRAINT_TERMS; ++i)
-        all_terms_added = all_terms_added &&
-                bounded_row.add_term(bounded_bodies[i], real_t{1.0});
-    const bool over_bound_rejected =
-            !bounded_row.add_term(bounded_bodies[MAX_CONSTRAINT_TERMS],
-                                  real_t{1.0});
-    ConstraintSolver bounded_solver(real_t{0.1});
-    const ConstraintSolution bounded_solution = bounded_solver.solve(bounded_row);
-    const bool bounded_committed = bounded_solver.commit();
-    state.expect(all_terms_added && over_bound_rejected &&
-                         bounded_row.term_count == MAX_CONSTRAINT_TERMS &&
-                         bounded_solution.valid && bounded_committed,
-                 "RotationalConstraint enforces fixed row and batch bounds");
-
-    // Coupled analytic rows.  The primary row is hard; the clutch row is
-    // solved exactly when unbounded and leaves only its bounded residual when
-    // its capacity is exhausted.
-    RotationalBody coupled_a;
-    RotationalBody coupled_b;
-    RotationalBody coupled_c;
-    coupled_a.set_angular_velocity(real_t{3.0});
-    coupled_b.set_angular_velocity(real_t{0.0});
-    coupled_c.set_angular_velocity(real_t{-2.0});
-    VelocityConstraint primary_constraint;
-    primary_constraint.add_term(coupled_a, real_t{1.0});
-    primary_constraint.add_term(coupled_b, real_t{-1.0});
-    VelocityConstraint clutch_constraint;
-    clutch_constraint.add_term(coupled_b, real_t{1.0});
-    clutch_constraint.add_term(coupled_c, real_t{-1.0});
-    ConstraintSolver analytic_solver(real_t{0.1});
-    const ClutchSolution analytic =
-            analytic_solver.solve_clutch(primary_constraint, clutch_constraint);
-    const bool analytic_committed = analytic_solver.commit();
-    coupled_a.integrate(real_t{0.1});
-    coupled_b.integrate(real_t{0.1});
-    coupled_c.integrate(real_t{0.1});
-    state.expect(analytic.valid && analytic_committed &&
-                         near(analytic.clutch_requested_torque,
-                              real_t{-70.0 / 3.0}) &&
-                         near(analytic.clutch_applied_torque,
-                              real_t{-70.0 / 3.0}) &&
-                         near(analytic.primary_applied_torque,
-                              real_t{-80.0 / 3.0}) &&
-                         near(coupled_a.get_angular_velocity(),
-                              coupled_b.get_angular_velocity()) &&
-                         near(coupled_b.get_angular_velocity(),
-                              coupled_c.get_angular_velocity()),
-                     "RotationalConstraint coupled analytic solve");
-
-    RotationalBody bounded_a;
-    RotationalBody bounded_b;
-    RotationalBody bounded_c;
-    bounded_a.set_angular_velocity(real_t{3.0});
-    bounded_c.set_angular_velocity(real_t{-2.0});
-    VelocityConstraint bounded_primary_constraint;
-    bounded_primary_constraint.add_term(bounded_a, real_t{1.0});
-    bounded_primary_constraint.add_term(bounded_b, real_t{-1.0});
-    VelocityConstraint bounded_clutch_constraint;
-    bounded_clutch_constraint.add_term(bounded_b, real_t{1.0});
-    bounded_clutch_constraint.add_term(bounded_c, real_t{-1.0});
-    ConstraintSolver bounded_solver_2(real_t{0.1});
-    const ClutchSolution bounded = bounded_solver_2.solve_clutch(
-            bounded_primary_constraint, bounded_clutch_constraint,
-            real_t{10.0});
-    const bool bounded_committed_2 = bounded_solver_2.commit();
-    bounded_a.integrate(real_t{0.1});
-    bounded_b.integrate(real_t{0.1});
-    bounded_c.integrate(real_t{0.1});
-    state.expect(bounded.valid && bounded_committed_2 && bounded.clutch_slipping &&
-                         near(bounded.clutch_applied_torque, real_t{-10.0}) &&
-                         near(bounded_a.get_angular_velocity(),
-                              bounded_b.get_angular_velocity()) &&
-                         std::abs(bounded_b.get_angular_velocity() -
-                                          bounded_c.get_angular_velocity()) >
-                                 real_t{1.0},
-                     "RotationalConstraint bounded clutch conditions primary");
-}
-
 void test_rotational_network(TestState &state) {
-    auto make_config = [](RotationalBody &left, RotationalBody &right,
-                          real_t drive_share,
-                          DifferentialData::Mode mode = DifferentialData::OPEN,
-                          real_t preload = real_t{0.0},
-                          real_t power_lock = real_t{0.0},
-                          real_t coast_lock = real_t{0.0},
-                          real_t slip_gain = real_t{0.0},
-                          real_t max_lock = real_t{100.0}) {
-        DrivenAxle config;
-        config.left = &left;
-        config.right = &right;
-        config.share = drive_share;
-        config.differential.mode = mode;
-        config.differential.preload_torque = preload;
-        config.differential.power_lock_ratio = power_lock;
-        config.differential.coast_lock_ratio = coast_lock;
-        config.differential.slip_sensitive_gain = slip_gain;
-        config.differential.max_lock_torque = max_lock;
-        return config;
-    };
+    constexpr real_t dt = real_t{0.1};
+    constexpr real_t infinity = std::numeric_limits<real_t>::infinity();
+    constexpr real_t nan = std::numeric_limits<real_t>::quiet_NaN();
+    using AxleArray = std::array<DrivenAxle, RotationalNetwork::MAX_AXLES>;
 
     RotationalBody engine;
-    RotationalBody shaft;
-    engine.set_inertia(real_t{1.0});
-    shaft.set_inertia(real_t{2.0});
-    std::array<RotationalBody, RotationalNetwork::MAX_WHEELS> wheels{};
-    for (std::size_t i = 0; i < wheels.size(); ++i)
-        wheels[i].set_inertia(real_t{1.0} + static_cast<real_t>(i % 3));
+    std::array<RotationalBody, 2 * RotationalNetwork::MAX_AXLES> wheels{};
+    AxleArray axles{};
+    const auto reset_bodies = [&](real_t engine_speed, real_t wheel_speed) {
+        engine.clear_torque();
+        engine.set_angular_velocity(engine_speed);
+        for (RotationalBody &wheel : wheels) {
+            wheel.clear_torque();
+            wheel.set_angular_velocity(wheel_speed);
+        }
+    };
+    const auto integrate_bodies = [&]() {
+        engine.integrate(dt);
+        for (RotationalBody &wheel : wheels)
+            wheel.integrate(dt);
+    };
+    const auto axle_torque = [&](std::size_t axle) {
+        return wheels[2 * axle].get_pending_torque() +
+                wheels[2 * axle + 1].get_pending_torque();
+    };
+    for (std::size_t i = 0; i < axles.size(); ++i) {
+        axles[i].left = &wheels[2 * i];
+        axles[i].right = &wheels[2 * i + 1];
+        axles[i].share = static_cast<real_t>(i + 1);
+    }
 
-    std::array<DrivenAxle, RotationalNetwork::MAX_AXLES>
-            configs{};
-    for (std::size_t i = 0; i < RotationalNetwork::MAX_AXLES; ++i)
-        configs[i] = make_config(wheels[2 * i], wheels[2 * i + 1],
-                                 real_t{1.0} + static_cast<real_t>(i));
-
+    // Setup boundaries.
     RotationalNetwork network;
-    for (std::size_t count = 1; count <= RotationalNetwork::MAX_AXLES;
-         ++count) {
-        state.expect(network.configure(engine, shaft, configs, count) &&
+    for (std::size_t count = 1; count <= RotationalNetwork::MAX_AXLES; ++count)
+        state.expect(network.configure(engine, axles, count) &&
                              network.get_axle_count() == count,
                      "RotationalNetwork configures one through eight axles");
-    }
-    const std::size_t preserved_count = network.get_axle_count();
-    state.expect(!network.configure(engine, shaft, configs, 0) &&
-                         network.get_axle_count() == preserved_count,
-                 "RotationalNetwork rejects zero axles atomically");
-    state.expect(!network.configure(engine, shaft, configs,
-                                    RotationalNetwork::MAX_AXLES + 1) &&
-                         network.get_axle_count() == preserved_count,
-                 "RotationalNetwork rejects nine axles atomically");
-
-    auto expect_rejected_preserving_config = [&](const char *label,
-                                                  const DrivenAxle &bad_config) {
-        auto candidate = configs;
-        candidate[0] = bad_config;
-        state.expect(!network.configure(engine, shaft, candidate,
-                                        preserved_count) &&
-                             network.get_axle_count() == preserved_count,
+    const auto expect_rejected = [&](const char *label, std::size_t count,
+                                     const DrivenAxle &first) {
+        AxleArray candidate = axles;
+        candidate[0] = first;
+        state.expect(!network.configure(engine, candidate, count) &&
+                             network.get_axle_count() == RotationalNetwork::MAX_AXLES,
                      label);
     };
-    auto bad = configs[0];
+    expect_rejected("RotationalNetwork rejects zero axles", 0, axles[0]);
+    expect_rejected("RotationalNetwork rejects nine axles",
+                    RotationalNetwork::MAX_AXLES + 1, axles[0]);
+    DrivenAxle bad = axles[0];
     bad.left = nullptr;
-    expect_rejected_preserving_config(
-            "RotationalNetwork rejects null wheel without mutation", bad);
-    bad = configs[0];
+    expect_rejected("RotationalNetwork rejects null wheel", 8, bad);
+    bad = axles[0];
     bad.right = bad.left;
-    expect_rejected_preserving_config(
-            "RotationalNetwork rejects duplicate wheel without mutation", bad);
-    bad = configs[0];
-    bad.left = &engine;
-    expect_rejected_preserving_config(
-            "RotationalNetwork rejects reused engine body without mutation", bad);
-    bad = configs[0];
-    bad.left->set_inertia(real_t{0.0});
-    expect_rejected_preserving_config(
-            "RotationalNetwork rejects invalid wheel inertia without mutation", bad);
-    bad.left->set_inertia(real_t{1.0});
-    bad = configs[0];
-    bad.share = real_t{0.0};
-    expect_rejected_preserving_config(
-            "RotationalNetwork rejects non-positive share without mutation", bad);
-    bad = configs[0];
-    bad.share = std::numeric_limits<real_t>::quiet_NaN();
-    expect_rejected_preserving_config(
-            "RotationalNetwork rejects non-finite share without mutation", bad);
-    bad = configs[0];
-    bad.differential.mode = static_cast<DifferentialData::Mode>(99);
-    expect_rejected_preserving_config(
-            "RotationalNetwork rejects invalid differential mode without mutation", bad);
-    bad = configs[0];
-    bad.differential.max_lock_torque =
-            std::numeric_limits<real_t>::quiet_NaN();
-    expect_rejected_preserving_config(
-            "RotationalNetwork rejects invalid differential values without mutation", bad);
-
-    // Count preservation alone would miss a partially committed row or body
-    // pointer.  Re-run the old eight-axle program and verify its share table
-    // remains intact after every rejected configure attempt above.
-    engine.clear_torque();
-    shaft.clear_torque();
-    for (auto &wheel : wheels)
-        wheel.clear_torque();
-    shaft.set_angular_velocity(real_t{5.0});
-    const bool preserved_solve = network.solve(
-            real_t{0.1}, real_t{0.0}, real_t{0.0}, real_t{0.0});
-    const real_t preserved_reference = wheels[0].get_pending_torque() +
-            wheels[1].get_pending_torque();
-    const real_t preserved_last =
-            wheels[14].get_pending_torque() + wheels[15].get_pending_torque();
-    state.expect(preserved_solve && near(preserved_last / preserved_reference,
-                                         real_t{8.0}, real_t{2e-3}),
-                 "RotationalNetwork rejected configure leaves prior program intact");
-
-    // The direct primary row normalizes arbitrary shares.  Inspecting the
-    // committed wheel torques proves both the 40/60 case and all eight axles.
-    configs[0] = make_config(wheels[0], wheels[1], real_t{4.0});
-    configs[1] = make_config(wheels[2], wheels[3], real_t{6.0});
-    state.expect(network.configure(engine, shaft, configs, 2),
-                 "RotationalNetwork configures 40/60 axle shares");
-    engine.clear_torque();
-    shaft.clear_torque();
-    for (auto &wheel : wheels)
-        wheel.clear_torque();
-    shaft.set_angular_velocity(real_t{5.0});
-    const bool split_result = network.solve(
-            real_t{0.1}, real_t{0.0}, real_t{0.0}, real_t{0.0});
-    const real_t split_front_torque = wheels[0].get_pending_torque() +
-            wheels[1].get_pending_torque();
-    const real_t split_rear_torque = wheels[2].get_pending_torque() +
-            wheels[3].get_pending_torque();
-    state.expect(split_result &&
-                         near(split_rear_torque / split_front_torque,
-                              real_t{1.5}),
-                 "RotationalNetwork normalizes 40/60 torque shares");
-
-    state.expect(network.configure(engine, shaft, configs,
-                                   RotationalNetwork::MAX_AXLES),
-                 "RotationalNetwork configures all eight normalized axles");
-    for (std::size_t i = 0; i < RotationalNetwork::MAX_AXLES; ++i)
-        configs[i] = make_config(wheels[2 * i], wheels[2 * i + 1],
-                                 real_t{1.0} + static_cast<real_t>(i));
-    state.expect(network.configure(engine, shaft, configs,
-                                   RotationalNetwork::MAX_AXLES),
-                 "RotationalNetwork rebuilds eight-axle share table");
-    engine.clear_torque();
-    shaft.clear_torque();
-    for (auto &wheel : wheels)
-        wheel.clear_torque();
-    shaft.set_angular_velocity(real_t{5.0});
-    const bool eight_result = network.solve(
-            real_t{0.1}, real_t{0.0}, real_t{0.0}, real_t{0.0});
-    bool eight_shares_match = eight_result;
-    for (std::size_t i = 0; i < RotationalNetwork::MAX_AXLES; ++i) {
-        const real_t axle_torque = wheels[2 * i].get_pending_torque() +
-                wheels[2 * i + 1].get_pending_torque();
-        const real_t reference_torque = wheels[0].get_pending_torque() +
-                wheels[1].get_pending_torque();
-        eight_shares_match = eight_shares_match &&
-                near(axle_torque / reference_torque,
-                     (real_t{1.0} + static_cast<real_t>(i)), real_t{2e-3});
+    expect_rejected("RotationalNetwork rejects duplicate wheel", 8, bad);
+    for (const real_t share : {real_t{0.0}, real_t{-1.0}, nan, infinity}) {
+        bad = axles[0];
+        bad.share = share;
+        expect_rejected("RotationalNetwork rejects unusable drive share", 8, bad);
     }
-    state.expect(eight_shares_match,
-                 "RotationalNetwork distributes normalized torque across eight axles");
 
-    // Eight axles plus a non-neutral clutch touches all 18 fixed batch body
-    // slots (engine, shaft, and sixteen wheels) in one network solve.
-    engine.clear_torque();
-    shaft.clear_torque();
-    for (auto &wheel : wheels)
-        wheel.clear_torque();
-    engine.set_angular_velocity(real_t{10.0});
-    shaft.set_angular_velocity(real_t{0.0});
-    for (auto &wheel : wheels)
-        wheel.set_angular_velocity(real_t{0.0});
-    state.expect(network.solve(real_t{0.1}, real_t{2.0}, real_t{1.0},
-                               real_t{100.0}),
-                 "RotationalNetwork fits eight-axle clutch solve in fixed batch");
+    // Shares are normalized weights. This also proves the rejected calls above
+    // left the eight-axle program intact.
+    reset_bodies(real_t{50.0}, real_t{0.0});
+    network.solve(dt, real_t{3.0}, real_t{12.0});
+    bool shares_match = true;
+    for (std::size_t i = 0; i < axles.size(); ++i)
+        shares_match = shares_match &&
+                near(axle_torque(i), real_t{36.0} * static_cast<real_t>(i + 1) / real_t{36.0},
+                     real_t{1e-3});
+    state.expect(shares_match && near(engine.get_pending_torque(), real_t{-12.0}),
+                 "RotationalNetwork distributes multiplied torque by share across eight axles");
 
-    // Reconfigure a simple one-axle fixture for clutch and differential
-    // behavior checks.  Unequal wheel inertias are intentional and supported.
-    auto open_config = make_config(wheels[0], wheels[1], real_t{1.0});
-    std::array<DrivenAxle, RotationalNetwork::MAX_AXLES>
-            simple_configs{};
-    simple_configs[0] = open_config;
-    state.expect(network.configure(engine, shaft, simple_configs, 1),
-                 "RotationalNetwork accepts unequal wheel inertias");
+    axles[0].share = real_t{4.0};
+    axles[1].share = real_t{6.0};
+    state.expect(network.configure(engine, axles, 2), "RotationalNetwork configures 40/60 split");
+    reset_bodies(real_t{50.0}, real_t{0.0});
+    network.solve(dt, real_t{1.0}, real_t{10.0});
+    state.expect(near(axle_torque(0), real_t{4.0}) && near(axle_torque(1), real_t{6.0}),
+                 "RotationalNetwork normalizes 40/60 torque shares");
+    wheels[0].set_angular_velocity(real_t{1.0});
+    wheels[1].set_angular_velocity(real_t{3.0});
+    wheels[2].set_angular_velocity(real_t{5.0});
+    wheels[3].set_angular_velocity(real_t{7.0});
+    state.expect(near(network.get_shaft_speed(), real_t{0.4 * 2.0 + 0.6 * 6.0}),
+                 "RotationalNetwork shaft speed is the share-weighted wheel mean");
 
-    engine.set_angular_velocity(real_t{10.0});
-    shaft.set_angular_velocity(real_t{0.0});
-    wheels[0].set_angular_velocity(real_t{0.0});
-    wheels[1].set_angular_velocity(real_t{0.0});
-    const bool launch = network.solve(
-            real_t{0.1}, real_t{2.0}, real_t{1.0}, real_t{100.0});
-    const ClutchTelemetry launch_telemetry = network.get_clutch_telemetry();
-    state.expect(launch && launch_telemetry.present &&
-                         !launch_telemetry.slipping,
-                 "RotationalNetwork forward clutch commits at capacity");
-    state.expect(launch_telemetry.requested_engine_torque > real_t{0.0} &&
-                         launch_telemetry.transmitted_torque > real_t{0.0} &&
-                         launch_telemetry.output_torque > real_t{0.0} &&
-                         near(launch_telemetry.output_torque,
-                              real_t{2.0} * launch_telemetry.transmitted_torque),
-                 "RotationalNetwork forward clutch telemetry signs");
-    engine.integrate(real_t{0.1});
-    shaft.integrate(real_t{0.1});
-    wheels[0].integrate(real_t{0.1});
-    wheels[1].integrate(real_t{0.1});
-    state.expect(near(engine.get_angular_velocity(),
-                      real_t{2.0} * shaft.get_angular_velocity()),
-                 "RotationalNetwork launch reaches signed ratio");
-
-    const bool hold = network.solve(
-            real_t{0.1}, real_t{2.0}, real_t{1.0}, real_t{100.0});
-    const ClutchTelemetry hold_telemetry = network.get_clutch_telemetry();
-    state.expect(hold && hold_telemetry.present && !hold_telemetry.slipping,
-                 "RotationalNetwork synchronized clutch holds without slip");
-    engine.integrate(real_t{0.1});
-    shaft.integrate(real_t{0.1});
-    wheels[0].integrate(real_t{0.1});
-    wheels[1].integrate(real_t{0.1});
-
-    engine.set_angular_velocity(real_t{10.0});
-    shaft.set_angular_velocity(real_t{0.0});
-    wheels[0].set_angular_velocity(real_t{0.0});
-    wheels[1].set_angular_velocity(real_t{0.0});
-    engine.clear_torque();
-    shaft.clear_torque();
-    wheels[0].clear_torque();
-    wheels[1].clear_torque();
-    const bool capped = network.solve(
-            real_t{0.1}, real_t{2.0}, real_t{2.0}, real_t{1.0});
-    const ClutchTelemetry capped_telemetry = network.get_clutch_telemetry();
-    state.expect(capped &&
-                         std::abs(capped_telemetry.transmitted_torque) <=
-                                 real_t{1.0} + kEpsilon &&
-                         capped_telemetry.slipping,
-                 "RotationalNetwork clamps over-engagement to hardware capacity");
-
-    engine.clear_torque();
-    shaft.clear_torque();
-    wheels[0].clear_torque();
-    wheels[1].clear_torque();
-    engine.set_angular_velocity(real_t{6.0});
-    engine.add_torque(real_t{7.0});
-    const bool neutral = network.solve(
-            real_t{0.1}, real_t{0.0}, real_t{1.0}, real_t{100.0});
-    const ClutchTelemetry neutral_telemetry = network.get_clutch_telemetry();
-    state.expect(neutral && !neutral_telemetry.present &&
-                         near(engine.get_pending_torque(), real_t{7.0}) &&
-                         near(neutral_telemetry.requested_engine_torque,
-                              real_t{0.0}) &&
-                         near(neutral_telemetry.transmitted_torque,
-                              real_t{0.0}) &&
-                         near(neutral_telemetry.output_torque, real_t{0.0}),
-                 "RotationalNetwork neutral omits clutch mutation");
-    engine.clear_torque();
-    engine.set_angular_velocity(real_t{-10.0});
-    shaft.set_angular_velocity(real_t{0.0});
-    wheels[0].set_angular_velocity(real_t{0.0});
-    wheels[1].set_angular_velocity(real_t{0.0});
-    shaft.clear_torque();
-    wheels[0].clear_torque();
-    wheels[1].clear_torque();
-    const bool reverse = network.solve(
-            real_t{0.1}, real_t{-2.0}, real_t{1.0}, real_t{100.0});
-    const ClutchTelemetry reverse_telemetry = network.get_clutch_telemetry();
-    engine.integrate(real_t{0.1});
-    shaft.integrate(real_t{0.1});
-    wheels[0].integrate(real_t{0.1});
-    wheels[1].integrate(real_t{0.1});
-    state.expect(reverse && reverse_telemetry.present &&
-                         near(engine.get_angular_velocity() +
-                                      real_t{2.0} * shaft.get_angular_velocity(),
-                              real_t{0.0}),
-                 "RotationalNetwork reverse signed ratio");
-    state.expect(near(reverse_telemetry.requested_engine_torque,
-                      reverse_telemetry.transmitted_torque) &&
-                         near(reverse_telemetry.output_torque,
-                              real_t{-2.0} * reverse_telemetry.transmitted_torque),
-                 "RotationalNetwork reverse clutch telemetry signs");
-    // Open axle couples the carrier but leaves left/right relative speed free.
-    wheels[0].set_inertia(real_t{1.0});
-    wheels[1].set_inertia(real_t{1.0});
-    engine.clear_torque();
-    shaft.clear_torque();
-    wheels[0].clear_torque();
-    wheels[1].clear_torque();
-    shaft.set_angular_velocity(real_t{5.0});
-    wheels[0].set_angular_velocity(real_t{3.0});
-    wheels[1].set_angular_velocity(real_t{-1.0});
-    const real_t open_relative_before =
-            wheels[0].get_angular_velocity() - wheels[1].get_angular_velocity();
-    const bool open_runtime = network.solve(
-            real_t{0.1}, real_t{0.0}, real_t{0.0}, real_t{0.0});
-    shaft.integrate(real_t{0.1});
-    wheels[0].integrate(real_t{0.1});
-    wheels[1].integrate(real_t{0.1});
-    const real_t open_relative_after =
-            wheels[0].get_angular_velocity() - wheels[1].get_angular_velocity();
-    const real_t open_carrier_after = real_t{0.5} *
-            (wheels[0].get_angular_velocity() + wheels[1].get_angular_velocity());
-    state.expect(open_runtime &&
-                         near(open_relative_after, open_relative_before) &&
-                         near(shaft.get_angular_velocity(), open_carrier_after),
-                 "RotationalNetwork open axle preserves relative slip while coupling carrier");
-
-    // Locked axle equalizes wheel speeds while conserving momentum.
-    simple_configs[0] = make_config(wheels[0], wheels[1], real_t{1.0},
-                                     DifferentialData::LOCKED);
-    RotationalNetwork locked_network;
-    state.expect(locked_network.configure(engine, shaft, simple_configs, 1),
-                 "RotationalNetwork configures locked runtime program");
-    engine.clear_torque();
-    shaft.clear_torque();
-    wheels[0].clear_torque();
-    wheels[1].clear_torque();
-    shaft.set_angular_velocity(real_t{0.0});
-    wheels[0].set_angular_velocity(real_t{6.0});
-    wheels[1].set_angular_velocity(real_t{-2.0});
-    const real_t locked_momentum_before =
-            shaft.get_inertia() * shaft.get_angular_velocity() +
-            wheels[0].get_inertia() * wheels[0].get_angular_velocity() +
-            wheels[1].get_inertia() * wheels[1].get_angular_velocity();
-    const real_t locked_energy_before = real_t{0.5} *
-            (shaft.get_inertia() * shaft.get_angular_velocity() *
-                     shaft.get_angular_velocity() +
-             wheels[0].get_inertia() * wheels[0].get_angular_velocity() *
-                     wheels[0].get_angular_velocity() +
-             wheels[1].get_inertia() * wheels[1].get_angular_velocity() *
-                     wheels[1].get_angular_velocity());
-    const bool locked_runtime = locked_network.solve(
-            real_t{0.1}, real_t{0.0}, real_t{0.0}, real_t{0.0});
-    shaft.integrate(real_t{0.1});
-    wheels[0].integrate(real_t{0.1});
-    wheels[1].integrate(real_t{0.1});
-    const real_t locked_momentum_after =
-            shaft.get_inertia() * shaft.get_angular_velocity() +
-            wheels[0].get_inertia() * wheels[0].get_angular_velocity() +
-            wheels[1].get_inertia() * wheels[1].get_angular_velocity();
-    const real_t locked_energy_after = real_t{0.5} *
-            (shaft.get_inertia() * shaft.get_angular_velocity() *
-                     shaft.get_angular_velocity() +
-             wheels[0].get_inertia() * wheels[0].get_angular_velocity() *
-                     wheels[0].get_angular_velocity() +
-             wheels[1].get_inertia() * wheels[1].get_angular_velocity() *
-                     wheels[1].get_angular_velocity());
-    state.expect(locked_runtime &&
-                         near(shaft.get_angular_velocity(),
-                              wheels[0].get_angular_velocity()) &&
-                         near(wheels[0].get_angular_velocity(),
-                              wheels[1].get_angular_velocity()) &&
-                         near(locked_momentum_after, locked_momentum_before) &&
-                         locked_energy_after <= locked_energy_before + kEpsilon,
-                 "RotationalNetwork locked axle equalizes wheels with conserved momentum and dissipated energy");
-
-    simple_configs[0] = make_config(wheels[0], wheels[1], real_t{1.0},
-                                     DifferentialData::LIMITED_SLIP,
-                                     real_t{0.0}, real_t{0.0}, real_t{0.0},
-                                     real_t{0.25}, real_t{1.0});
-    RotationalNetwork lsd_network;
-    state.expect(lsd_network.configure(engine, shaft, simple_configs, 1),
-                 "RotationalNetwork configures limited-slip axle");
-    shaft.set_angular_velocity(real_t{2.0});
-    wheels[0].set_angular_velocity(real_t{4.0});
-    wheels[1].set_angular_velocity(real_t{0.0});
-    engine.clear_torque();
-    shaft.clear_torque();
-    wheels[0].clear_torque();
-    wheels[1].clear_torque();
-    const real_t lsd_relative_before =
-            wheels[0].get_angular_velocity() - wheels[1].get_angular_velocity();
-    const bool lsd_result = lsd_network.solve(
-            real_t{0.1}, real_t{0.0}, real_t{0.0}, real_t{0.0});
-    wheels[0].integrate(real_t{0.1});
-    wheels[1].integrate(real_t{0.1});
-    const real_t lsd_relative_after =
-            wheels[0].get_angular_velocity() - wheels[1].get_angular_velocity();
-    const real_t lsd_capacity = simple_configs[0].differential.capacity(
-            real_t{20.0}, real_t{2.0}, real_t{4.0});
-    const DifferentialSettings open_settings{};
-    const real_t open_capacity = open_settings.capacity(
-            real_t{1.0}, real_t{1.0}, real_t{1.0});
-    const real_t locked_capacity = make_config(
-            wheels[0], wheels[1], real_t{1.0}, DifferentialData::LOCKED)
-                                         .differential
-                                         .capacity(real_t{1.0}, real_t{1.0},
-                                                   real_t{1.0});
-    state.expect(lsd_result && near(lsd_capacity, real_t{1.0}) &&
-                         near(open_capacity, real_t{0.0}) &&
-                         !std::isfinite(locked_capacity) &&
-                         lsd_relative_after > real_t{0.0} &&
-                         lsd_relative_after < lsd_relative_before,
-                 "RotationalNetwork LSD reduces slip without crossing or exceeding capacity");
-
-    // Invalid public controls are rejected before staging.  Each case first
-    // seeds valid clutch telemetry, then verifies both body torque atomicity
-    // and the documented reset-on-entry telemetry contract.
-    const auto telemetry_is_clear = [](const ClutchTelemetry &telemetry) {
-        return !telemetry.present && !telemetry.slipping &&
-                near(telemetry.requested_engine_torque, real_t{0.0}) &&
-                near(telemetry.transmitted_torque, real_t{0.0}) &&
-                near(telemetry.output_torque, real_t{0.0}) &&
-                near(telemetry.slip, real_t{0.0});
-    };
-    auto expect_invalid_public_solve = [&](const char *label,
-                                                real_t dt,
-                                                real_t signed_ratio,
-                                                real_t engagement,
-                                                real_t clutch_max_torque) {
-        engine.clear_torque();
-        shaft.clear_torque();
-        wheels[0].clear_torque();
-        wheels[1].clear_torque();
-        engine.set_angular_velocity(real_t{10.0});
-        shaft.set_angular_velocity(real_t{0.0});
-        wheels[0].set_angular_velocity(real_t{0.0});
-        wheels[1].set_angular_velocity(real_t{0.0});
-        const bool seeded = network.solve(
-                real_t{0.1}, real_t{2.0}, real_t{1.0}, real_t{100.0});
-        const ClutchTelemetry seeded_telemetry = network.get_clutch_telemetry();
-        state.expect(seeded && seeded_telemetry.present,
-                     "RotationalNetwork invalid-input fixture seeds telemetry");
-        const real_t engine_torque_before = engine.get_pending_torque();
-        const real_t shaft_torque_before = shaft.get_pending_torque();
-        const real_t left_torque_before = wheels[0].get_pending_torque();
-        const real_t right_torque_before = wheels[1].get_pending_torque();
-        const bool result = network.solve(
-                dt, signed_ratio, engagement, clutch_max_torque);
-        const ClutchTelemetry cleared_telemetry = network.get_clutch_telemetry();
-        state.expect(!result && telemetry_is_clear(cleared_telemetry) &&
-                             near(engine.get_pending_torque(), engine_torque_before) &&
-                             near(shaft.get_pending_torque(), shaft_torque_before) &&
-                             near(wheels[0].get_pending_torque(), left_torque_before) &&
-                             near(wheels[1].get_pending_torque(), right_torque_before),
+    // Clutch: lock when capacity allows, saturate when it does not.
+    const auto expect_locked = [&](const char *label, real_t ratio, real_t engine_speed) {
+        reset_bodies(engine_speed, real_t{0.0});
+        network.solve(dt, ratio, real_t{10000.0});
+        const ClutchTelemetry clutch = network.get_clutch_telemetry();
+        integrate_bodies();
+        state.expect(clutch.present && !clutch.slipping && near(clutch.slip, real_t{0.0}) &&
+                             clutch.transmitted_torque * engine_speed > real_t{0.0} &&
+                             near(clutch.requested_engine_torque, clutch.transmitted_torque) &&
+                             near(clutch.output_torque, ratio * clutch.transmitted_torque,
+                                  real_t{1e-3}) &&
+                             near(engine.get_angular_velocity(),
+                                  ratio * network.get_shaft_speed(), real_t{1e-3}),
                      label);
+        network.solve(dt, ratio, real_t{10000.0});
+        state.expect(!network.get_clutch_telemetry().slipping &&
+                             near(network.get_clutch_telemetry().transmitted_torque,
+                                  real_t{0.0}, real_t{1e-2}),
+                     "RotationalNetwork synchronized clutch holds without torque");
     };
-    expect_invalid_public_solve(
-            "RotationalNetwork rejects zero dt and clears telemetry",
-            real_t{0.0}, real_t{2.0}, real_t{1.0}, real_t{100.0});
-    expect_invalid_public_solve(
-            "RotationalNetwork rejects non-finite dt and clears telemetry",
-            std::numeric_limits<real_t>::quiet_NaN(), real_t{2.0},
-            real_t{1.0}, real_t{100.0});
-    expect_invalid_public_solve(
-            "RotationalNetwork rejects non-finite ratio and clears telemetry",
-            real_t{0.1}, std::numeric_limits<real_t>::infinity(),
-            real_t{1.0}, real_t{100.0});
-    expect_invalid_public_solve(
-            "RotationalNetwork rejects non-finite engagement and clears telemetry",
-            real_t{0.1}, real_t{2.0},
-            std::numeric_limits<real_t>::quiet_NaN(), real_t{100.0});
-    expect_invalid_public_solve(
-            "RotationalNetwork rejects non-finite capacity and clears telemetry",
-            real_t{0.1}, real_t{2.0}, real_t{1.0},
-            std::numeric_limits<real_t>::infinity());
+    expect_locked("RotationalNetwork launch reaches forward ratio", real_t{2.0}, real_t{10.0});
+    expect_locked("RotationalNetwork launch reaches reverse ratio", real_t{-2.0}, real_t{10.0});
 
-    // Stage a finite primary impulse against a body whose existing pending
-    // torque makes the final accumulated torque overflow.  The consolidated
-    // commit boundary must reject the solve without mutating any body.
-    engine.clear_torque();
-    shaft.clear_torque();
-    wheels[0].clear_torque();
-    wheels[1].clear_torque();
-    engine.set_angular_velocity(real_t{0.0});
-    shaft.set_angular_velocity(-std::numeric_limits<real_t>::max());
-    wheels[0].set_angular_velocity(real_t{0.0});
-    wheels[1].set_angular_velocity(real_t{0.0});
-    const real_t overflow_torque = std::numeric_limits<real_t>::max();
-    shaft.add_torque(overflow_torque);
-    const real_t engine_torque_before = engine.get_pending_torque();
-    const real_t shaft_torque_before = shaft.get_pending_torque();
-    const real_t left_torque_before = wheels[0].get_pending_torque();
-    const real_t right_torque_before = wheels[1].get_pending_torque();
-    const bool overflow_result = network.solve(
-            real_t{1.0}, real_t{0.0}, real_t{0.0}, real_t{0.0});
-    state.expect(!overflow_result &&
-                         near(engine.get_pending_torque(), engine_torque_before) &&
-                         near(shaft.get_pending_torque(), shaft_torque_before) &&
-                         near(wheels[0].get_pending_torque(), left_torque_before) &&
-                         near(wheels[1].get_pending_torque(), right_torque_before) &&
-                         telemetry_is_clear(network.get_clutch_telemetry()),
-                 "RotationalNetwork final torque overflow rejects atomically");
+    reset_bodies(real_t{10.0}, real_t{0.0});
+    network.solve(dt, real_t{2.0}, real_t{1.0});
+    const ClutchTelemetry capped = network.get_clutch_telemetry();
+    integrate_bodies();
+    state.expect(near(capped.transmitted_torque, real_t{1.0}) && capped.slipping &&
+                         capped.requested_engine_torque > real_t{1.0} &&
+                         near(capped.slip, engine.get_angular_velocity() -
+                                                 real_t{2.0} * network.get_shaft_speed()),
+                 "RotationalNetwork limits the clutch to capacity and reports remaining slip");
 
+    reset_bodies(real_t{6.0}, real_t{0.0});
+    engine.add_torque(real_t{7.0});
+    network.solve(dt, real_t{0.0}, real_t{100.0});
+    const ClutchTelemetry neutral = network.get_clutch_telemetry();
+    state.expect(!neutral.present && !neutral.slipping &&
+                         near(neutral.requested_engine_torque, real_t{0.0}) &&
+                         near(neutral.transmitted_torque, real_t{0.0}) &&
+                         near(neutral.output_torque, real_t{0.0}) &&
+                         near(neutral.slip, real_t{0.0}) &&
+                         near(engine.get_pending_torque(), real_t{7.0}) &&
+                         near(axle_torque(0), real_t{0.0}),
+                 "RotationalNetwork neutral leaves every body alone");
+
+    reset_bodies(real_t{0.0}, real_t{10.0});
+    network.solve(dt, real_t{0.0}, real_t{0.0}, real_t{0.5});
+    state.expect(near(axle_torque(0), real_t{-2.0}) && near(axle_torque(1), real_t{-3.0}),
+                 "RotationalNetwork shaft drag reaches the wheels by share");
+
+    // Pending wheel loads are part of the prediction the clutch acts on.
+    reset_bodies(real_t{0.0}, real_t{0.0});
+    for (std::size_t i = 0; i < 4; ++i)
+        wheels[i].add_torque(real_t{5.0});
+    network.solve(dt, real_t{2.0}, real_t{10000.0});
+    integrate_bodies();
+    state.expect(near(engine.get_angular_velocity(), real_t{2.0} * network.get_shaft_speed(),
+                      real_t{1e-3}) && engine.get_angular_velocity() > real_t{0.0},
+                 "RotationalNetwork clutch accounts for pending wheel torque");
+
+    // Differentials.
+    const auto solve_differential = [&](const DifferentialSettings &settings,
+                                        real_t left, real_t right) {
+        axles[0].differential = settings;
+        state.expect(network.configure(engine, axles, 1),
+                     "RotationalNetwork configures differential fixture");
+        reset_bodies(real_t{0.0}, real_t{0.0});
+        wheels[0].set_angular_velocity(left);
+        wheels[1].set_angular_velocity(right);
+        network.solve(dt, real_t{0.0}, real_t{0.0});
+        integrate_bodies();
+        state.expect(near(wheels[0].get_angular_velocity() + wheels[1].get_angular_velocity(),
+                          left + right),
+                     "RotationalNetwork differential conserves axle momentum");
+        return wheels[0].get_angular_velocity() - wheels[1].get_angular_velocity();
+    };
+    DifferentialSettings open;
+    DifferentialSettings locked;
+    locked.mode = DifferentialData::LOCKED;
+    DifferentialSettings limited;
+    limited.mode = DifferentialData::LIMITED_SLIP;
+    limited.slip_sensitive_gain = real_t{0.25};
+    limited.max_lock_torque = real_t{1.0};
+    state.expect(near(solve_differential(open, real_t{3.0}, real_t{-1.0}), real_t{4.0}),
+                 "RotationalNetwork open axle keeps relative wheel speed");
+    state.expect(near(solve_differential(locked, real_t{6.0}, real_t{-2.0}), real_t{0.0}),
+                 "RotationalNetwork locked axle equalizes wheel speed");
+    // 1 Nm for 0.1 s on two unit inertias closes 0.2 rad/s of slip.
+    state.expect(near(solve_differential(limited, real_t{4.0}, real_t{0.0}), real_t{3.8}),
+                 "RotationalNetwork limited slip moves exactly its capacity");
+    state.expect(near(solve_differential(limited, real_t{0.0}, real_t{4.0}), real_t{-3.8}),
+                 "RotationalNetwork limited slip is symmetric");
+    limited.preload_torque = real_t{1.0};
+    state.expect(near(solve_differential(limited, real_t{0.05}, real_t{0.0}), real_t{0.0}),
+                 "RotationalNetwork limited slip never crosses zero slip");
+
+    limited.preload_torque = real_t{2.0};
+    limited.power_lock_ratio = real_t{0.5};
+    limited.coast_lock_ratio = real_t{0.1};
+    limited.slip_sensitive_gain = real_t{0.0};
+    limited.max_lock_torque = real_t{100.0};
+    state.expect(near(limited.capacity(real_t{20.0}, real_t{5.0}, real_t{1.0}), real_t{12.0}) &&
+                         near(limited.capacity(real_t{-20.0}, real_t{-5.0}, real_t{1.0}), real_t{12.0}) &&
+                         near(limited.capacity(real_t{-20.0}, real_t{5.0}, real_t{1.0}), real_t{4.0}) &&
+                         near(limited.capacity(real_t{20.0}, real_t{-5.0}, real_t{1.0}), real_t{4.0}) &&
+                         near(limited.capacity(real_t{900.0}, real_t{5.0}, real_t{1.0}), real_t{100.0}),
+                 "DifferentialSettings selects power and coast lock in both directions");
+    state.expect(near(open.capacity(real_t{1.0}, real_t{1.0}, real_t{1.0}), real_t{0.0}) &&
+                         !std::isfinite(locked.capacity(real_t{1.0}, real_t{1.0}, real_t{1.0})),
+                 "DifferentialSettings open and locked capacities");
+
+    // The clutch's torque reaches the differential's power lock.
+    axles[0].differential = limited;
+    network.configure(engine, axles, 1);
+    reset_bodies(real_t{100.0}, real_t{0.0});
+    wheels[0].set_angular_velocity(real_t{30.0});
+    network.solve(dt, real_t{2.0}, real_t{10.0});
+    state.expect(near(axle_torque(0), real_t{20.0}, real_t{1e-3}) &&
+                         near(wheels[1].get_pending_torque() - wheels[0].get_pending_torque(),
+                              real_t{24.0}, real_t{1e-3}),
+                 "RotationalNetwork power lock follows delivered torque");
+
+    // Invalid time steps and released wheels are inert.
+    for (const real_t bad_dt : {real_t{0.0}, real_t{-1.0}, nan, infinity}) {
+        reset_bodies(real_t{10.0}, real_t{0.0});
+        network.solve(bad_dt, real_t{2.0}, real_t{100.0});
+        state.expect(!network.get_clutch_telemetry().present &&
+                             near(engine.get_pending_torque(), real_t{0.0}) &&
+                             near(axle_torque(0), real_t{0.0}),
+                     "RotationalNetwork ignores an invalid time step");
+    }
+    network.clear();
+    network.solve(dt, real_t{2.0}, real_t{100.0});
+    state.expect(network.get_axle_count() == 0 && near(network.get_shaft_speed(), real_t{0.0}) &&
+                         near(engine.get_pending_torque(), real_t{0.0}),
+                 "RotationalNetwork is inert after releasing its wheels");
 }
 
 void advance_shift(Gearbox &gearbox, real_t dt, int steps) {
@@ -904,9 +485,8 @@ void test_gearbox(TestState &state) {
 
     VehicleEngine engine(make_engine_data());
     engine.set_angular_velocity(rpm_to_omega(real_t{2000.0}));
-    RotationalBody shaft;
     Gearbox gearbox;
-    gearbox.set_bodies(engine, shaft);
+    gearbox.set_engine(engine);
     Ref<GearboxData> gearbox_data = make_gearbox_data(false);
     gearbox.configure(gearbox_data);
 
@@ -943,14 +523,13 @@ void test_gearbox(TestState &state) {
 
     VehicleEngine automatic_engine(make_engine_data());
     automatic_engine.throttle = real_t{1.0};
-    RotationalBody automatic_shaft;
     Gearbox automatic;
-    automatic.set_bodies(automatic_engine, automatic_shaft);
+    automatic.set_engine(automatic_engine);
     automatic.configure(make_gearbox_data(true));
     automatic.update_shifting_logic(real_t{0.01});
     state.expect(automatic.is_shifting(), "Gearbox automatic neutral-to-drive selection");
     advance_shift(automatic, real_t{0.01}, 14);
-    automatic_shaft.set_angular_velocity(real_t{100.0});
+    automatic.set_shaft_speed(real_t{100.0});
     for (int i = 0; i < 25; ++i)
         automatic.update_shifting_logic(real_t{0.01});
     state.expect(automatic.is_shifting(), "Gearbox automatic upshift threshold");
@@ -961,9 +540,8 @@ void test_gearbox(TestState &state) {
     // discarded.
     VehicleEngine mode_engine(make_engine_data());
     mode_engine.set_angular_velocity(rpm_to_omega(real_t{2000.0}));
-    RotationalBody mode_shaft;
     Gearbox mode_probe;
-    mode_probe.set_bodies(mode_engine, mode_shaft);
+    mode_probe.set_engine(mode_engine);
     mode_probe.configure(make_gearbox_data(false));
     mode_probe.shift_up();
     mode_probe.update_shifting_logic(real_t{0.01});
@@ -987,9 +565,8 @@ void test_gearbox(TestState &state) {
 
     VehicleEngine reverse_mode_engine(make_engine_data());
     reverse_mode_engine.throttle = real_t{1.0};
-    RotationalBody reverse_mode_shaft;
     Gearbox reverse_mode_probe;
-    reverse_mode_probe.set_bodies(reverse_mode_engine, reverse_mode_shaft);
+    reverse_mode_probe.set_engine(reverse_mode_engine);
     reverse_mode_probe.configure(make_gearbox_data(true));
     reverse_mode_probe.update_shifting_logic(real_t{0.01});
     reverse_mode_probe.set_automatic(false);
@@ -1007,9 +584,8 @@ void test_gearbox(TestState &state) {
     auto measure_shift = [](real_t engage_speed, real_t disengage_speed) {
         VehicleEngine phase_engine(make_engine_data());
         phase_engine.set_angular_velocity(rpm_to_omega(real_t{2000.0}));
-        RotationalBody phase_shaft;
         Gearbox phase_gearbox;
-        phase_gearbox.set_bodies(phase_engine, phase_shaft);
+        phase_gearbox.set_engine(phase_engine);
         Ref<GearboxData> phase_data = make_gearbox_data(false);
         phase_data->set_shift_time(real_t{0.1});
         phase_data->set_clutch_engage_speed(engage_speed);
@@ -1054,6 +630,86 @@ void test_gearbox(TestState &state) {
                          slow_disengage_fast_engage[2] < 1000 &&
                          fast_disengage_slow_engage[2] < 1000,
                  "Gearbox authored-rate shifts complete within bounded time");
+}
+
+void test_gearbox_commands(TestState &state) {
+    VehicleEngine engine(make_engine_data());
+    engine.set_angular_velocity(rpm_to_omega(real_t{2000.0}));
+    const auto settle = [](Gearbox &gearbox) {
+        for (int i = 0; gearbox.is_shifting() && i < 200; ++i)
+            gearbox.update_clutch_logic(real_t{0.01}, real_t{0.0}, real_t{1.0});
+    };
+    const auto manual_gearbox = [&]() {
+        Gearbox gearbox;
+        gearbox.set_engine(engine);
+        gearbox.configure(make_gearbox_data(false));
+        return gearbox;
+    };
+    // The fixture's ratios are 6 and 3 with a 4000 rpm redline.
+    const real_t fast_shaft = rpm_to_omega(real_t{1200.0}); // 7200 rpm in 1st, 3600 in 2nd
+    const real_t slow_shaft = rpm_to_omega(real_t{300.0});  // 1800 rpm in 1st
+
+    Gearbox repeated = manual_gearbox();
+    repeated.select_drive();
+    settle(repeated);
+    for (int i = 0; i < 60; ++i) {
+        repeated.select_neutral();
+        repeated.update_clutch_logic(real_t{0.01}, real_t{0.0}, real_t{1.0});
+    }
+    state.expect(repeated.get_current_gear() == 0 && !repeated.is_shifting(),
+                 "Gearbox repeated neutral command still completes its shift");
+
+    Gearbox drive = manual_gearbox();
+    drive.set_shaft_speed(fast_shaft);
+    drive.select_drive();
+    settle(drive);
+    state.expect(drive.get_current_gear() == 2,
+                 "Gearbox drive selection matches the gear to road speed");
+    drive.select_drive();
+    state.expect(!drive.is_shifting() && drive.get_current_gear() == 2,
+                 "Gearbox drive selection keeps an engaged forward gear");
+
+    drive.shift_down();
+    drive.update_shifting_logic(real_t{0.01});
+    state.expect(!drive.is_shifting(), "Gearbox refuses a downshift past the redline");
+    drive.set_shaft_speed(slow_shaft);
+    drive.update_shifting_logic(real_t{0.01});
+    state.expect(!drive.is_shifting(), "Gearbox discards the refused downshift");
+    drive.shift_down();
+    drive.update_shifting_logic(real_t{0.01});
+    settle(drive);
+    state.expect(drive.get_current_gear() == 1, "Gearbox allows a safe downshift");
+
+    // Changing the target while re-engaging must not snap the clutch closed.
+    Gearbox redirected = manual_gearbox();
+    redirected.select_drive();
+    while (redirected.get_current_gear() == 0 || redirected.get_clutch_engagement() < real_t{0.05})
+        redirected.update_clutch_logic(real_t{0.01}, real_t{0.0}, real_t{1.0});
+    real_t engagement = redirected.get_clutch_engagement();
+    redirected.select_neutral();
+    bool only_opens = true;
+    for (int i = 0; redirected.get_current_gear() != 0 && i < 200; ++i) {
+        redirected.update_clutch_logic(real_t{0.01}, real_t{0.0}, real_t{1.0});
+        only_opens = only_opens &&
+                redirected.get_clutch_engagement() <= engagement + kEpsilon;
+        engagement = redirected.get_clutch_engagement();
+    }
+    state.expect(only_opens && redirected.get_current_gear() == 0,
+                 "Gearbox redirected shift opens the clutch from where it is");
+
+    Ref<VehicleConfig> config = make_valid_config();
+    config->get_gearbox_data()->set_auto_mode(true);
+    Axle *axle = make_axle(real_t{1.0});
+    VehicleDrivetrain drivetrain;
+    String error;
+    state.expect(drivetrain.setup(config, {axle}, error),
+                 "VehicleDrivetrain automatic fixture sets up");
+    drivetrain.handle_auto_gearbox(real_t{0.0}, real_t{1.0}, real_t{0.0});
+    for (int i = 0; i < 200; ++i)
+        drivetrain.update_clutch_logic(real_t{0.01}, real_t{0.0}, real_t{1.0});
+    state.expect(drivetrain.get_current_gear() == -1,
+                 "VehicleDrivetrain automatic engages reverse from its initial neutral");
+    memdelete(axle);
 }
 
 void test_turbo(TestState &state) {
@@ -2693,8 +2349,9 @@ void test_setup_validation(TestState &state) {
     state.expect(VehicleSetupValidation::validate(config, {axle}, error),
                  "Vehicle setup validation accepts centralized valid config");
     config->get_gearbox_data()->set_final_drive(real_t{0.0});
-    state.expect(VehicleSetupValidation::validate(config, {axle}, error),
-                 "Vehicle setup validation leaves scalar ranges to the editor contract");
+    state.expect(config->get_gearbox_data()->get_final_drive() > real_t{0.0} &&
+                         VehicleSetupValidation::validate(config, {axle}, error),
+                 "Vehicle setup validation leaves scalar ranges to the bounded resources");
     memdelete(axle);
 
     Ref<VehicleConfig> missing_curve = make_valid_config();
@@ -2782,6 +2439,128 @@ void test_setup_validation(TestState &state) {
     memdelete(third_driven);
 }
 
+void test_vehicle_node_lifetime(TestState &state) {
+    SceneTree *scene_tree = Object::cast_to<SceneTree>(
+            Engine::get_singleton()->get_main_loop());
+    Window *scene_root = scene_tree != nullptr ? scene_tree->get_root() : nullptr;
+    state.expect(scene_root != nullptr, "Vehicle lifetime fixture has a SceneTree root");
+    if (scene_root == nullptr)
+        return;
+
+    Vehicle *vehicle = memnew(Vehicle);
+    vehicle->set_config(make_valid_config());
+    vehicle->set_mass(real_t{1200.0});
+    Marker3D *marker = memnew(Marker3D);
+    vehicle->add_child(marker);
+    vehicle->set_center_of_mass_marker(marker);
+    Axle *front = make_unready_axle(real_t{1.0});
+    Axle *rear = make_unready_axle(real_t{1.0});
+    vehicle->add_child(front);
+    vehicle->add_child(rear);
+    VehicleTelemetry *telemetry = memnew(VehicleTelemetry);
+    scene_root->add_child(vehicle);
+    scene_root->add_child(telemetry);
+    telemetry->set_target(vehicle);
+    telemetry->_process(0.0);
+    state.expect(vehicle->get_wheel_views().size() == 2 &&
+                         telemetry->get_wheel_rpms().size() == 4,
+                 "Vehicle lifetime fixture starts with two axles");
+
+    // Skid marks belong to their wheel but are laid out in world space.
+    TireSkid *skid = front->get_wheels()[0]->skid;
+    state.expect(skid != nullptr && skid->get_parent() == front->get_wheels()[0] &&
+                         skid->is_set_as_top_level() &&
+                         skid->get_global_transform() == Transform3D(),
+                 "TireSkid stays owned by its wheel in world space");
+
+    memdelete(marker);
+    state.expect(vehicle->get_center_of_mass_marker() == nullptr && vehicle->restart(),
+                 "Vehicle restarts after its center-of-mass marker is freed");
+
+    memdelete(front);
+    telemetry->_process(0.0);
+    state.expect(vehicle->get_wheel_views().empty() &&
+                         near(vehicle->get_telemetry_snapshot().driveshaft_rpm, real_t{0.0}) &&
+                         telemetry->get_wheel_rpms().is_empty(),
+                 "Vehicle drops every axle reference when an axle is freed");
+    state.expect(vehicle->restart() && vehicle->get_wheel_views().size() == 1,
+                 "Vehicle restarts with the remaining axle");
+
+    memdelete(rear->get_wheels()[0]);
+    state.expect(vehicle->get_wheel_views().empty() && rear->get_wheels().empty() &&
+                         !vehicle->restart(),
+                 "Vehicle stops when a wheel is freed and refuses a one-wheel axle");
+    rear->add_child(memnew(Wheel));
+    state.expect(vehicle->restart() && rear->get_wheels().size() == 2,
+                 "Vehicle restarts once the axle has two wheels again");
+
+    // Leaving and re-entering the tree is not a topology change.
+    scene_root->remove_child(vehicle);
+    scene_root->add_child(vehicle);
+    state.expect(vehicle->get_wheel_views().size() == 1,
+                 "Vehicle keeps its axles when it is moved in the tree");
+
+    memdelete(vehicle);
+    telemetry->_process(0.0);
+    state.expect(telemetry->get_target() == nullptr &&
+                         telemetry->get_handling_telemetry().is_empty(),
+                 "Vehicle telemetry survives its target being freed");
+    memdelete(telemetry);
+}
+
+void test_resource_bounds(TestState &state) {
+    constexpr real_t nan = std::numeric_limits<real_t>::quiet_NaN();
+    Ref<SuspensionData> suspension = memnew(SuspensionData);
+    suspension->set_rest_compression(real_t{0.0});
+    suspension->set_suspension_length(real_t{-1.0});
+    state.expect(suspension->get_rest_compression() > real_t{0.0} &&
+                         suspension->get_suspension_length() > real_t{0.0},
+                 "SuspensionData keeps travel and rest compression above zero");
+    suspension->set_damping_ratio(nan);
+    state.expect(near(suspension->get_damping_ratio(), real_t{0.5}),
+                 "SuspensionData replaces non-finite input with the default");
+
+    Ref<VehicleEngineData> engine = memnew(VehicleEngineData);
+    engine->set_inertia(real_t{0.0});
+    engine->set_max_torque(nan);
+    state.expect(engine->get_inertia() > real_t{0.0} &&
+                         near(engine->get_max_torque(), real_t{300.0}),
+                 "VehicleEngineData bounds inertia and torque");
+
+    Ref<GearboxData> gearbox = memnew(GearboxData);
+    gearbox->set_reverse_ratio(real_t{3.0});
+    gearbox->set_clutch_engage_speed(real_t{0.0});
+    gearbox->set_final_drive(real_t{-1.0});
+    state.expect(gearbox->get_reverse_ratio() < real_t{0.0} &&
+                         gearbox->get_clutch_engage_speed() > real_t{0.0} &&
+                         gearbox->get_final_drive() > real_t{0.0},
+                 "GearboxData keeps ratios signed and clutch rates positive");
+
+    Ref<TurboData> turbo = memnew(TurboData);
+    turbo->set_lag_seconds(real_t{0.0});
+    turbo->set_full_boost_rpm(nan);
+    state.expect(turbo->get_lag_seconds() > real_t{0.0} &&
+                         near(turbo->get_full_boost_rpm(), real_t{3000.0}),
+                 "TurboData bounds lag and full-boost rpm");
+
+    Axle *axle = make_axle(real_t{1.0});
+    String error;
+    Ref<VehicleConfig> narrow = make_valid_config();
+    narrow->get_engine_data()->set_redline_rpm(real_t{500.0});
+    state.expect(!VehicleSetupValidation::validate(narrow, {axle}, error) &&
+                         error.find("redline_rpm") >= 0,
+                 "Vehicle setup validation requires redline above idle");
+    for (const PackedFloat64Array &ratios :
+         {PackedFloat64Array(), PackedFloat64Array{2.0, 0.0}, PackedFloat64Array{-1.0}}) {
+        Ref<VehicleConfig> gears = make_valid_config();
+        gears->get_gearbox_data()->set_gear_ratios(ratios);
+        state.expect(!VehicleSetupValidation::validate(gears, {axle}, error) &&
+                             error.find("gear_ratios") >= 0,
+                     "Vehicle setup validation requires positive gear ratios");
+    }
+    memdelete(axle);
+}
+
 } // namespace
 
 void DrivetrainRegression::_bind_methods() {
@@ -2791,9 +2570,9 @@ void DrivetrainRegression::_bind_methods() {
 bool DrivetrainRegression::run() {
     TestState state;
     test_rotational_body(state);
-    test_rotational_constraint(state);
     test_rotational_network(state);
     test_gearbox(state);
+    test_gearbox_commands(state);
     test_turbo(state);
     test_engine(state);
     test_engine_reaction(state);
@@ -2811,6 +2590,8 @@ bool DrivetrainRegression::run() {
     test_vehicle_runtime_restart(state);
     test_vehicle_tire_telemetry(state);
     test_setup_validation(state);
+    test_vehicle_node_lifetime(state);
+    test_resource_bounds(state);
     if (state.failures != 0)
         UtilityFunctions::printerr("[drivetrain-regression] ", state.failures,
                                    " assertion(s) failed");

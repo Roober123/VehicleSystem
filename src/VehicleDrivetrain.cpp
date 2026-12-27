@@ -8,7 +8,7 @@
 namespace godot {
 
 VehicleDrivetrain::VehicleDrivetrain() {
-    gearbox.set_bodies(engine, drive_shaft);
+    gearbox.set_engine(engine);
 }
 
 bool VehicleDrivetrain::setup(const Ref<VehicleConfig> &config,
@@ -26,8 +26,8 @@ bool VehicleDrivetrain::setup(const Ref<VehicleConfig> &config,
         turbo.configure(config->get_turbo_data());
     }
 
-    gearbox.set_bodies(engine, drive_shaft);
     gearbox.configure(config->get_gearbox_data());
+    shaft_drag = config->get_gearbox_data()->get_driveshaft_drag();
 
     std::array<DrivenAxle, RotationalNetwork::MAX_AXLES> axle_configs{};
     std::size_t driven_count = 0;
@@ -56,8 +56,8 @@ bool VehicleDrivetrain::setup(const Ref<VehicleConfig> &config,
                 DifferentialSettings::from_resource(differential);
         ++driven_count;
     }
-    if (!network.configure(engine, drive_shaft, axle_configs, driven_count)) {
-        error = "invalid driven axle configuration (bodies, inertia, shares, or differential policy)";
+    if (!network.configure(engine, axle_configs, driven_count)) {
+        error = "invalid driven axle configuration (wheels or drive shares)";
         return false;
     }
     return true;
@@ -72,10 +72,10 @@ void VehicleDrivetrain::handle_auto_gearbox(real_t speed_kph,
         return;
 
     const int gear = gearbox.get_current_gear();
-    if (gear > 0 && brake_input > real_t{0.3} && throttle_input < real_t{0.05})
-        gearbox.select_reverse();
+    if (gear >= 0 && brake_input > real_t{0.3} && throttle_input < real_t{0.05})
+        select_reverse();
     else if (gear < 0 && throttle_input > real_t{0.1} && brake_input < real_t{0.05})
-        gearbox.select_drive();
+        select_drive();
 }
 
 } // namespace godot

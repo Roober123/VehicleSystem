@@ -34,6 +34,9 @@ public:
                const Ref<SuspensionData> &suspension,
                const Ref<VehicleAerodynamicsData> &aero);
 
+    /// Drop all references to axle nodes before they go away.
+    void release_axles() { axles.clear(); }
+
     const std::vector<Axle *> &get_axles() const { return axles; }
 
     real_t apply_traction_control(real_t driver_throttle, real_t speed) {

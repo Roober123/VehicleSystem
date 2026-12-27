@@ -1,13 +1,10 @@
 #include "tire_data.h"
+
+#include "bounded_value.h"
 #include <algorithm>
 #include <cmath>
 
 namespace godot {
-namespace {
-real_t bounded(real_t value, real_t low, real_t high, real_t fallback) {
-    return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
-}
-} // namespace
 
 void TireData::_bind_methods() {
     ADD_GROUP("Grip", "");

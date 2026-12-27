@@ -7,11 +7,11 @@
 
 namespace godot {
 
-/// Gear selection and clutch phase state. Gearbox owns all mutable running-
-/// gear state consumed by the compiled rotational network.
+/// Gear selection and clutch phase state. Supplies the ratio and clutch capacity
+/// used by the rotational network.
 class Gearbox {
     VehicleEngine *engine = nullptr;
-    RotationalBody *driveshaft = nullptr;
+    real_t shaft_speed = 0.0; // rad/s
 
     std::vector<real_t> gear_ratios;
     real_t final_drive = 0.0;
@@ -27,7 +27,7 @@ class Gearbox {
 
     int current_gear = 0;
     int shift_input = 0;
-    int target_gear = 0;
+    int target_gear = 0; // the commanded gear; equals current_gear when idle
 
     enum class ShiftState {
         Idle,
@@ -43,18 +43,17 @@ class Gearbox {
 
     void compute_phase_times();
     void start_shift(int gear);
-    void perform_gear_change();
     void shift_automatic(real_t dt);
     void shift_manual();
-    real_t get_current_rpm_normalized() const;
-    real_t get_driveshaft_rpm_normalized() const;
+    real_t get_ratio(int gear) const;
+    /// Engine RPM that the current shaft speed would produce in a gear.
+    real_t get_reflected_rpm(int gear) const;
+    real_t get_reflected_rpm_normalized(int gear) const;
     int get_gear_count() const { return static_cast<int>(gear_ratios.size()); }
 
 public:
-    void set_bodies(VehicleEngine &engine_body, RotationalBody &driveshaft_body) {
-        engine = &engine_body;
-        driveshaft = &driveshaft_body;
-    }
+    void set_engine(VehicleEngine &engine_body) { engine = &engine_body; }
+    void set_shaft_speed(real_t value) { shaft_speed = value; }
     void configure(const Ref<GearboxData> &data);
 
     void update_shifting_logic(real_t dt);
@@ -73,11 +72,14 @@ public:
     bool is_shifting() const { return state != ShiftState::Idle; }
 
     int get_current_gear() const { return current_gear; }
-    real_t get_effective_ratio() const;
+    real_t get_effective_ratio() const { return get_ratio(current_gear); }
     real_t get_clutch_engagement() const { return clutch_engagement; }
-    real_t get_clutch_capacity() const { return clutch_capacity; }
+    /// Torque the clutch can carry at its current engagement.
+    real_t get_clutch_capacity() const { return clutch_capacity * clutch_engagement; }
 
     void select_reverse();
+    /// Engages a forward gear suited to the current speed. Does nothing when a
+    /// forward gear is already selected.
     void select_drive();
     void select_neutral();
 };

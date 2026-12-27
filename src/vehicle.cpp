@@ -75,6 +75,31 @@ void Vehicle::_ready() {
     initialize_runtime();
 }
 
+void Vehicle::_notification(int p_what) {
+    // Release first, so children freed with the vehicle find nothing to stop.
+    if (p_what == NOTIFICATION_PREDELETE) {
+        initialized = false;
+        release_running_gear();
+    }
+}
+
+void Vehicle::release_running_gear() {
+    if (initialized)
+        UtilityFunctions::push_warning("Vehicle stopped: an axle or wheel was removed. "
+                                       "Call restart() to resume with the current axles.");
+    initialized = false;
+    drivetrain.release_wheels();
+    running_gear.release_axles();
+}
+
+void Vehicle::set_center_of_mass_marker(Marker3D *value) {
+    center_of_mass_marker_id = value != nullptr ? ObjectID(value->get_instance_id()) : ObjectID();
+}
+
+Marker3D *Vehicle::get_center_of_mass_marker() const {
+    return Object::cast_to<Marker3D>(ObjectDB::get_instance(center_of_mass_marker_id));
+}
+
 bool Vehicle::initialize_runtime() {
     if (initialized)
         return true;
@@ -84,8 +109,10 @@ bool Vehicle::initialize_runtime() {
     setup_axles.reserve(children.size());
     for (int i = 0; i < children.size(); ++i) {
         Axle *axle = Object::cast_to<Axle>(children[i]);
-        if (axle != nullptr)
+        if (axle != nullptr) {
+            axle->refresh_wheels();
             setup_axles.push_back(axle);
+        }
     }
 
     String setup_error;
@@ -99,6 +126,7 @@ bool Vehicle::initialize_runtime() {
     set_linear_damp(0.0);
     set_angular_damp(0.0);
 
+    const Marker3D *center_of_mass_marker = get_center_of_mass_marker();
     if (center_of_mass_marker != nullptr) {
         const Vector3 marker_global_position =
                 center_of_mass_marker->get_global_position();
@@ -108,7 +136,6 @@ bool Vehicle::initialize_runtime() {
         set_center_of_mass(marker_local_position);
     }
 
-    drivetrain.reset_runtime_state();
     running_gear.setup(setup_axles, get_mass(), config->get_suspension_data(),
                        config->get_aero_data());
     stability_control.load_parameters(config->get_esc_data());
@@ -226,7 +253,7 @@ void Vehicle::_integrate_forces(PhysicsDirectBodyState3D *state) {
 
         drivetrain.solve_network(sub_dt);
 
-        drivetrain.integrate_bodies(sub_dt);
+        drivetrain.integrate_engine(sub_dt);
         running_gear.integrate_wheels(sub_dt);
     }
 
@@ -339,7 +366,6 @@ VehicleTelemetrySnapshot Vehicle::get_telemetry_snapshot() const {
 
     const VehicleEngine &engine = drivetrain.get_engine();
     const Gearbox &gearbox = drivetrain.get_gearbox();
-    const RotationalBody &drive_shaft = drivetrain.get_driveshaft();
 
     VehicleTelemetrySnapshot snapshot;
     snapshot.engine_reaction = engine_reaction_sample;
@@ -351,7 +377,7 @@ VehicleTelemetrySnapshot Vehicle::get_telemetry_snapshot() const {
     snapshot.engine_rpm = engine.get_rpm();
     snapshot.engine_torque = engine.get_torque();
     snapshot.engine_throttle = throttle_input;
-    snapshot.driveshaft_rpm = drive_shaft.get_angular_velocity() * ang_to_rpm;
+    snapshot.driveshaft_rpm = drivetrain.get_shaft_speed() * ang_to_rpm;
     snapshot.clutch_engagement = gearbox.get_clutch_engagement();
     const ClutchTelemetry &clutch = drivetrain.get_clutch_telemetry();
     if (clutch.present) {

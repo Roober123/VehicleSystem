@@ -1,4 +1,5 @@
 #include "axle.h"
+#include "vehicle.h"
 #include "godot_cpp/classes/engine.hpp"
 #include <algorithm>
 #include <cmath>
@@ -43,8 +44,17 @@ void Axle::_ready() {
 
     if (Engine::get_singleton()->is_editor_hint())
         return;
-    find_children_wheels();
+    refresh_wheels();
     reapply_resources();
+}
+
+void Axle::_notification(int p_what) {
+    // Sent while the parent is still reachable, also when this node is freed.
+    if (p_what != NOTIFICATION_UNPARENTED)
+        return;
+    Vehicle *vehicle = Object::cast_to<Vehicle>(get_parent());
+    if (vehicle != nullptr)
+        vehicle->release_running_gear();
 }
 
 void Axle::reapply_resources() {
@@ -63,7 +73,15 @@ const std::vector<Wheel*>& Axle::get_wheels() const {
     return wheels;
 }
 
-void Axle::find_children_wheels() {
+void Axle::release_wheels() {
+    wheels.clear();
+    Vehicle *vehicle = Object::cast_to<Vehicle>(get_parent());
+    if (vehicle != nullptr)
+        vehicle->release_running_gear();
+}
+
+void Axle::refresh_wheels() {
+    wheels.clear();
     TypedArray<Node> arr = get_children();
     for (int i = 0; i < arr.size(); i++) {
         Wheel *iter = Object::cast_to<Wheel>(arr[i]);

@@ -1,4 +1,6 @@
 #include "wheel.h"
+#include "axle.h"
+#include "godot_cpp/classes/collision_object3d.hpp"
 #include "godot_cpp/variant/utility_functions.hpp"
 #include <algorithm>
 #include <cmath>
@@ -9,6 +11,12 @@ real_t longitudinal_reference_speed(real_t forward_speed) {
     // Smoothly regularize slip near rest without a division-by-zero or launch jump.
     return std::hypot(forward_speed, real_t{3.0});
 }
+
+// The ground ray starts this far above the wheel mount, so contact survives when
+// a hard landing pushes the mount below the surface.
+constexpr real_t kMaxRayLift = real_t{0.5};
+// Extra spring rate, as a multiple of the normal rate, once travel is used up.
+constexpr real_t kBumpStopRate = real_t{4.0};
 } // namespace
 
 void Wheel::_bind_methods() {
@@ -28,6 +36,15 @@ void Wheel::_bind_methods() {
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "grip_multiplier",
                               PROPERTY_HINT_RANGE, "0.0,2.0,0.01,or_greater"),
                  "set_grip_multiplier", "get_grip_multiplier");
+}
+
+void Wheel::_notification(int p_what) {
+    // Sent while the parent is still reachable, also when this node is freed.
+    if (p_what != NOTIFICATION_UNPARENTED)
+        return;
+    Axle *axle = Object::cast_to<Axle>(get_parent());
+    if (axle != nullptr)
+        axle->release_wheels();
 }
 
 void Wheel::set_grip_multiplier(real_t value) {
@@ -80,7 +97,16 @@ void Wheel::add_physics() {
         add_child(ray);
         ray->set_enabled(false);
     }
-    ray->set_target_position(Vector3(0, -suspension_length, 0));
+    // The lifted ray starts inside the chassis; it must only see the world.
+    ray->clear_exceptions();
+    Node *ancestor = get_parent();
+    while (ancestor != nullptr && Object::cast_to<CollisionObject3D>(ancestor) == nullptr)
+        ancestor = ancestor->get_parent();
+    if (ancestor != nullptr)
+        ray->add_exception(Object::cast_to<CollisionObject3D>(ancestor));
+    ray_lift = std::min(suspension_length, kMaxRayLift);
+    ray->set_position(Vector3(0, ray_lift, 0));
+    ray->set_target_position(Vector3(0, -(ray_lift + suspension_length), 0));
 
     // Create TireSkid as a child node
     if (skid == nullptr) {
@@ -117,15 +143,16 @@ void Wheel::update_suspension(const Vector3 &com_global,
     on_ground = true;
     collision_point = ray->get_collision_point();
     collision_normal = ray->get_collision_normal();
-    compression = std::clamp(
-        suspension_length - ray->get_global_position().distance_to(collision_point),
-        real_t{0.0}, suspension_length);
+    // Exceeds suspension_length when the mount is below the contact point.
+    compression = std::max(suspension_length + ray_lift -
+        ray->get_global_position().distance_to(collision_point), real_t{0.0});
     
     Vector3 velocity_at_point = linear_velocity + angular_velocity.cross(
                                 (collision_point - com_global));
     real_t velocity_along_normal = velocity_at_point.dot(collision_normal);
 
-    const real_t spring_force = compression * stiffness;
+    const real_t overtravel = std::max(compression - suspension_length, real_t{0.0});
+    const real_t spring_force = (compression + overtravel * kBumpStopRate) * stiffness;
     const real_t damper_force = -damping * velocity_along_normal;
     set_normal_force(spring_force + damper_force);
 
@@ -431,7 +458,7 @@ real_t Wheel::_apply_brakes(real_t brake_input, bool abs_enabled, real_t fwd_spe
     if (effective_brake > 0.0f) {
         const real_t omega = get_angular_velocity();
         const real_t brake_torque = effective_brake * brake_power;
-        const real_t max_stopping = std::abs(omega) * body.get_inertia() / std::max(dt, 1e-6f);
+        const real_t max_stopping = std::abs(omega) * body.get_inertia() / std::max(dt, real_t{1e-6});
 
         if (brake_torque >= max_stopping) {
             body.set_angular_velocity(0.0);

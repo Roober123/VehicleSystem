@@ -61,7 +61,6 @@ private:
     MeshInstance3D *mesh_instance = nullptr;
     Ref<StandardMaterial3D> material;
     bool mesh_dirty = false;
-    bool reparent_needed = true;
     int rebuild_skip = 0;
     real_t ribbon_width = real_t{0.15};
 

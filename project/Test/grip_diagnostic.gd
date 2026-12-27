@@ -1,8 +1,8 @@
 extends Node
 
-# Runtime diagnostic for the example rear-wheel-drive vehicle.  This is
-# intentionally measurement-only: it does not assert handling outcomes or
-# modify production code.  Each run instantiates the checked-in example scene
+# Runtime diagnostic for the example scene's Vehicle1.  This is intentionally
+# measurement-only: it does not assert handling outcomes or modify production
+# code, but it exits non-zero when the scene no longer has the expected nodes.  Each run instantiates the checked-in example scene
 # and samples the public Vehicle/Wheel/VehicleTelemetry bindings.
 
 const PHYSICS_DT := 1.0 / 60.0
@@ -11,38 +11,40 @@ const ACCEL_TICKS := 180
 const CORNER_TICKS := 90
 const SAMPLE_TICKS := 60
 const STEER_INPUT := 0.35
+const MIN_ACCEL_SPEED_KPH := 1.0
 
 var _scenario_id := ""
+var _failures := 0
 
 func _ready() -> void:
 	await get_tree().process_frame
 	await _run_scenario("current_lsd", false)
 	await _run_scenario("open_rear", true)
-	print("[grip-diagnostic] ALL_DONE")
-	get_tree().quit(0)
+	print("[grip-diagnostic] ALL_DONE failures=", _failures)
+	get_tree().quit(0 if _failures == 0 else 1)
+
+func _fail(message: String) -> void:
+	_failures += 1
+	push_error("[grip-diagnostic] " + message)
 
 func _run_scenario(label: String, force_open: bool) -> void:
 	_scenario_id = label
 	var scene := load("res://example.tscn") as PackedScene
 	if scene == null:
-		push_error("[grip-diagnostic] unable to load res://example.tscn")
+		_fail("unable to load res://example.tscn")
 		return
 	var root := scene.instantiate() as Node3D
 	if root == null:
-		push_error("[grip-diagnostic] example scene did not instantiate")
+		_fail("example scene did not instantiate")
 		return
-	# The interactive example script writes inputs every render frame.  Disable
-	# only that scene-root process; the Vehicle child remains fully native.
-	root.set_process(false)
-	root.set_physics_process(false)
-	var vehicle := root.get_node("Vehicle") as Vehicle
+	var vehicle := root.get_node_or_null("Vehicle1") as Vehicle
 	if vehicle == null:
-		push_error("[grip-diagnostic] %s missing Vehicle" % label)
+		_fail("%s missing Vehicle1" % label)
 		root.queue_free()
 		return
-	var rear := vehicle.get_node("Axle") as Axle
+	var rear := vehicle.get_node_or_null("Axle") as Axle
 	if rear == null:
-		push_error("[grip-diagnostic] %s missing rear axle" % label)
+		_fail("%s missing rear axle" % label)
 		root.queue_free()
 		return
 	if force_open:
@@ -54,15 +56,14 @@ func _run_scenario(label: String, force_open: bool) -> void:
 		var current_diff := rear.get_differential_data()
 		current_diff.mode = 1
 	add_child(root)
-	# Scene-script defaults are applied on enter_tree, so disable the
-	# interactive root process after it has entered the tree as well.
+	# The example's input controller writes the pedals every render frame and
+	# would override this diagnostic's inputs.
+	root.get_node("VehicleController").set_process(false)
 	await get_tree().process_frame
-	root.set_process(false)
-	root.set_physics_process(false)
 	await get_tree().physics_frame
-	var telemetry := vehicle.get_node("VehicleTelemetry") as VehicleTelemetry
+	var telemetry := vehicle.get_node_or_null("VehicleTelemetry") as VehicleTelemetry
 	if telemetry == null:
-		push_error("[grip-diagnostic] %s missing VehicleTelemetry" % label)
+		_fail("%s missing VehicleTelemetry" % label)
 		root.queue_free()
 		await get_tree().process_frame
 		return
@@ -82,6 +83,8 @@ func _run_scenario(label: String, force_open: bool) -> void:
 	await _physics_ticks(ACCEL_TICKS)
 	var accel_sample := _sample(vehicle, telemetry)
 	_print_sample("accel", accel_sample)
+	if float(accel_sample["speed_kph"]) < MIN_ACCEL_SPEED_KPH:
+		_fail("%s did not accelerate, so its samples are meaningless" % label)
 
 	# Steady left corner at coast, moderate power, then full power.  We discard
 	# the first part of each segment and aggregate the final SAMPLE_TICKS.

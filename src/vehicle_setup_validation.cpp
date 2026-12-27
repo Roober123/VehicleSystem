@@ -1,5 +1,6 @@
 #include "vehicle_setup_validation.h"
 
+#include <cmath>
 #include <vector>
 
 #include "Drivetrain/RotationalNetwork.h"
@@ -38,11 +39,21 @@ void validate_engine(const Ref<VehicleEngineData> &data, ErrorList &errors) {
     }
     if (data->get_torque_curve().is_null())
         add_error(errors, "engine_data.torque_curve is required");
+    if (data->get_redline_rpm() <= data->get_idle_rpm())
+        add_error(errors, "engine_data.redline_rpm must be above idle_rpm");
 }
 
 void validate_gearbox(const Ref<GearboxData> &data, ErrorList &errors) {
-    if (data.is_null())
+    if (data.is_null()) {
         add_error(errors, "gearbox_data is required");
+        return;
+    }
+    const PackedFloat64Array ratios = data->get_gear_ratios();
+    bool valid_ratios = !ratios.is_empty();
+    for (int64_t i = 0; i < ratios.size(); ++i)
+        valid_ratios = valid_ratios && std::isfinite(ratios[i]) && ratios[i] > 0.0;
+    if (!valid_ratios)
+        add_error(errors, "gearbox_data.gear_ratios needs at least one gear, all above zero");
 }
 
 void validate_suspension(const Ref<SuspensionData> &data, ErrorList &errors) {

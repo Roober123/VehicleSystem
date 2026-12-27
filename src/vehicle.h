@@ -64,7 +64,7 @@ class Vehicle : public RigidBody3D {
     Vector3 previous_velocity;
     bool handling_history_valid = false;
     Ref<VehicleConfig> config = nullptr;
-    Marker3D *center_of_mass_marker = nullptr;
+    ObjectID center_of_mass_marker_id;
 
     real_t throttle_input = 0.0;
     real_t steer_input = 0.0;
@@ -78,6 +78,7 @@ class Vehicle : public RigidBody3D {
 
 protected:
     static void _bind_methods();
+    void _notification(int p_what);
 
 public:
     Vehicle();
@@ -89,8 +90,9 @@ public:
     void set_config(const Ref<VehicleConfig> &value);
     Ref<VehicleConfig> get_config() const { return config; }
 
-    void set_center_of_mass_marker(Marker3D *value) { center_of_mass_marker = value; }
-    Marker3D *get_center_of_mass_marker() const { return center_of_mass_marker; }
+    void set_center_of_mass_marker(Marker3D *value);
+    /// Returns null when no marker is assigned or the marker has been freed.
+    Marker3D *get_center_of_mass_marker() const;
 
     void set_engine_axis(const Vector3 &value);
     Vector3 get_engine_axis() const { return engine_axis; }
@@ -109,6 +111,9 @@ public:
     void set_gearbox_automatic(bool value);
     bool get_gearbox_automatic() const;
     bool restart();
+    /// Stop simulating and drop every axle and wheel reference. Called when an
+    /// axle or wheel node leaves; restart() resumes with the current children.
+    void release_running_gear();
 
     void shift_up();
     void shift_down();

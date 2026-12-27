@@ -6,13 +6,15 @@ const MAX_TICKS := 180
 const SPEED_THRESHOLD_KPH := 0.1
 const BRAKE_TICKS := 90
 
+var _failures := 0
+
 
 func _ready() -> void:
 	await get_tree().process_frame
 	await _run_scenario("lerped_residual", 1.0)
 	await _run_scenario("snapped_zero", 0.0)
-	print("[reverse-diagnostic] ALL_DONE")
-	get_tree().quit(0)
+	print("[reverse-diagnostic] ALL_DONE failures=", _failures)
+	get_tree().quit(0 if _failures == 0 else 1)
 
 
 func _run_scenario(label: String, initial_forward_throttle: float) -> void:
@@ -22,7 +24,12 @@ func _run_scenario(label: String, initial_forward_throttle: float) -> void:
 	root.set_process(false)
 	root.set_physics_process(false)
 	controller.set_process(false)
-	var vehicle := root.get_node("Vehicle") as Vehicle
+	var vehicle := root.get_node_or_null("Vehicle1") as Vehicle
+	if vehicle == null:
+		_failures += 1
+		push_error("[reverse-diagnostic] scenario=%s missing Vehicle1" % label)
+		root.free()
+		return
 	add_child(root)
 	await get_tree().process_frame
 	root.set_process(false)
@@ -83,6 +90,7 @@ func _run_scenario(label: String, initial_forward_throttle: float) -> void:
 		-(vehicle.global_transform.basis.inverse() * vehicle.linear_velocity).z * 3.6,
 		speed_before_braking, speed_after_braking, braking_reduced_speed])
 	if motion_tick < 0 or not braking_reduced_speed:
+		_failures += 1
 		push_error("[reverse-diagnostic] scenario=%s reverse braking regression" % label)
 
 	Input.action_release("ui_up")

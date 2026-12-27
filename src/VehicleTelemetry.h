@@ -9,9 +9,8 @@ namespace godot {
 class VehicleTelemetry : public Node {
     GDCLASS(VehicleTelemetry, Node);
 
-    Vehicle* target = nullptr;
+    ObjectID target_id;
     VehicleTelemetrySnapshot snapshot;
-    int cached_wheel_count = 0;
     bool wheel_topology_cached = false;
 
     void cache_wheel_views();
@@ -30,6 +29,7 @@ public:
     void _process(double delta) override;
 
     void set_target(Vehicle* p_vehicle);
+    /// Returns null when no target is set or the target has been freed.
     Vehicle* get_target() const;
 
     // Read-only getters for GDScript

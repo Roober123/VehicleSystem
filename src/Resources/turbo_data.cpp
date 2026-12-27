@@ -1,5 +1,7 @@
 #include "turbo_data.h"
 
+#include "bounded_value.h"
+
 namespace godot {
 
 void TurboData::_bind_methods() {
@@ -29,7 +31,7 @@ void TurboData::_bind_methods() {
 }
 
 void TurboData::set_max_boost_bar(real_t value) {
-    max_boost_bar = value;
+    max_boost_bar = bounded(value, real_t{0.0}, real_t{100.0}, real_t{1.0});
 }
 
 real_t TurboData::get_max_boost_bar() const {
@@ -37,7 +39,7 @@ real_t TurboData::get_max_boost_bar() const {
 }
 
 void TurboData::set_full_boost_rpm(real_t value) {
-    full_boost_rpm = value;
+    full_boost_rpm = bounded(value, real_t{1.0}, real_t{1000000.0}, real_t{3000.0});
 }
 
 real_t TurboData::get_full_boost_rpm() const {
@@ -45,7 +47,7 @@ real_t TurboData::get_full_boost_rpm() const {
 }
 
 void TurboData::set_lag_seconds(real_t value) {
-    lag_seconds = value;
+    lag_seconds = bounded(value, real_t{0.001}, real_t{3600.0}, real_t{0.6});
 }
 
 real_t TurboData::get_lag_seconds() const {

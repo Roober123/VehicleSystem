@@ -39,31 +39,19 @@ void VehicleTelemetry::_ready() {
     if (Engine::get_singleton()->is_editor_hint())
         return;
 
-    // Auto-detect target: look for a Vehicle among siblings or parent
-    if (target == nullptr) {
-        // Try parent first
-        target = Object::cast_to<Vehicle>(get_parent());
-    }
-    if (target == nullptr) {
-        // Try siblings
-        Node* parent = get_parent();
-        if (parent != nullptr) {
-            TypedArray<Node> children = parent->get_children();
-            for (int i = 0; i < children.size(); i++) {
-                Vehicle* v = Object::cast_to<Vehicle>(children[i]);
-                if (v != nullptr) {
-                    target = v;
-                    break;
-                }
-            }
-        }
-    }
-
-    cache_wheel_views();
+    // Without an explicit target, use the parent or a sibling Vehicle.
+    Node *parent = get_parent();
+    Vehicle *found = get_target();
+    if (found == nullptr)
+        found = Object::cast_to<Vehicle>(parent);
+    for (int i = 0; found == nullptr && parent != nullptr && i < parent->get_child_count(); ++i)
+        found = Object::cast_to<Vehicle>(parent->get_child(i));
+    set_target(found);
 }
 
 void VehicleTelemetry::_process(double delta) {
     (void)delta;
+    const Vehicle *target = get_target();
     if (target == nullptr)
         return;
 
@@ -73,9 +61,9 @@ void VehicleTelemetry::_process(double delta) {
 
     const std::vector<Axle *> &axle_views = target->get_wheel_views();
     // Vehicle setup runs in _ready, which may follow this sibling's _ready.
-    // Cache the topology once it becomes available without recounting wheels
-    // every frame.
-    if (!wheel_topology_cached && !axle_views.empty())
+    // Cache the topology once it becomes available, and drop it when the vehicle
+    // releases its axles, without recounting wheels every frame.
+    if (wheel_topology_cached == axle_views.empty())
         cache_wheel_views();
     if (!wheel_topology_cached)
         return;
@@ -95,12 +83,12 @@ void VehicleTelemetry::_process(double delta) {
 }
 
 void VehicleTelemetry::set_target(Vehicle* p_vehicle) {
-    target = p_vehicle;
+    target_id = p_vehicle != nullptr ? ObjectID(p_vehicle->get_instance_id()) : ObjectID();
     cache_wheel_views();
 }
 
 Vehicle* VehicleTelemetry::get_target() const {
-    return target;
+    return Object::cast_to<Vehicle>(ObjectDB::get_instance(target_id));
 }
 
 real_t VehicleTelemetry::get_wheel_rpm(Wheel *wheel) const {
@@ -141,6 +129,7 @@ Dictionary VehicleTelemetry::get_tire_telemetry(Wheel *wheel) const {
 
 Dictionary VehicleTelemetry::get_handling_telemetry() const {
     Dictionary data;
+    const Vehicle *target = get_target();
     if (target == nullptr) return data;
     // Read the completed physics snapshot directly, also in headless audits
     // where render/process callbacks may be less frequent than physics ticks.
@@ -175,6 +164,7 @@ Dictionary VehicleTelemetry::get_handling_telemetry() const {
 
 Dictionary VehicleTelemetry::get_engine_reaction_telemetry() const {
     Dictionary data;
+    const Vehicle *target = get_target();
     if (target == nullptr) return data;
     const auto current = target->get_telemetry_snapshot();
     data["generated_torque"] = current.engine_generated_torque;
@@ -188,30 +178,16 @@ Dictionary VehicleTelemetry::get_engine_reaction_telemetry() const {
 }
 
 void VehicleTelemetry::cache_wheel_views() {
-    if (target == nullptr) {
-        wheel_rpms.resize(0);
-        tire_forces.resize(0);
-        cached_wheel_count = 0;
-        wheel_topology_cached = false;
-        return;
-    }
-
     int wheel_count = 0;
-    for (const Axle *axle : target->get_wheel_views())
-        wheel_count += static_cast<int>(axle->get_wheels().size());
-
-    if (wheel_count <= 0) {
-        wheel_rpms.resize(0);
-        tire_forces.resize(0);
-        cached_wheel_count = 0;
-        wheel_topology_cached = false;
-        return;
+    const Vehicle *target = get_target();
+    if (target != nullptr) {
+        for (const Axle *axle : target->get_wheel_views())
+            wheel_count += static_cast<int>(axle->get_wheels().size());
     }
 
     wheel_rpms.resize(wheel_count);
     tire_forces.resize(wheel_count);
-    cached_wheel_count = wheel_count;
-    wheel_topology_cached = true;
+    wheel_topology_cached = wheel_count > 0;
 }
 
 }
